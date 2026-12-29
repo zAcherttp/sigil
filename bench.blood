@@ -1,0 +1,74 @@
+/// `sigil --at bench`: what the processor spends on each mouse move while somebody draws.
+namespace sigil
+
+struct Tally { name: str, ms: Vec<f32> }
+
+priv fn Tally.add(mut t: Tally, from: u64) { t.ms.push((std.perf.now_ns() - from).to_f32() / 1000000.0) }
+
+priv fn Tally.line(mut t: Tally) -> str {
+    t.ms.sort()
+    let n = t.ms.len()
+    if n == 0 { return "${t.name} none" }
+    "${t.name}: median ${two(t.ms[n / 2])} p95 ${two(t.ms[n * 95 / 100])} max ${two(t.ms[n - 1])}"
+}
+
+pub fn two(x: f32) -> str {
+    let n = (x * 100.0 + 0.5).to_u64()
+    let f = n % 100
+    "${n / 100}.${f / 10}${f % 10}"
+}
+
+pub fn bench_drawing(strokes: u64, lines: [Line]) -> str needs { std.tasks.Tasks } {
+    let out = "times in ms, ${std.tasks.Tasks.width()} threads\n"
+    for line in lines {
+        let s = State.open(Cfg { form: .Blank, sym: 11 })
+        s.grown = 1.0
+        s.line = line
+        let w = ui.Scene.open<Msg>(256, 1180.0, 850.0)
+        let shell = ui.FakeShell {}
+        let vp = ui.Size { w: 1180.0, h: 850.0 }
+        s.picture(vp, 2)
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+        let all = Tally { name: "move", ms: [] }
+        let events = Tally { name: "  input", ms: [] }
+        let grow = Tally { name: "  grow", ms: [] }
+        let paint = Tally { name: "  pour+paint", ms: [] }
+        let screen = Tally { name: "  interface", ms: [] }
+        let ups = Tally { name: "lift", ms: [] }
+        let tiles: u64 = 0
+        let moves: u64 = 0
+        for stroke in 0..strokes {
+            let ph = stroke.to_f32() * 1.4
+            w.input_with(mut s, .Down { x: 470.0, y: 120.0 }, draw, on)
+            for i in 0..60u64 {
+                let u = i.to_f32() / 60.0
+                let t0 = std.perf.now_ns()
+                w.input_with(mut s, .Move { x: 580.0 + 180.0 * std.f32.sin(u * 4.0 + ph), y: 120.0 + u * 520.0 }, draw, on)
+                events.add(t0)
+                let t1 = std.perf.now_ns()
+                s.frame(FRAME)
+                grow.add(t1)
+                let t2 = std.perf.now_ns()
+                s.picture(vp, 2)
+                paint.add(t2)
+                tiles += s.board.painted
+                moves += 1
+                let t3 = std.perf.now_ns()
+                w.invalidate()
+                let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+                screen.add(t3)
+                all.add(t0)
+            }
+            let t0 = std.perf.now_ns()
+            w.input_with(mut s, .Up { x: 500.0, y: 640.0 }, draw, on)
+            s.frame(FRAME)
+            s.picture(vp, 2)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+            ups.add(t0)
+        }
+        let name = match line { .Solid => "Solid", .Outline => "Outline", .Liquid => "Liquid" }
+        out = "$out$name, $strokes strokes, ${s.art.work.blades.len()} blades, ${tiles / moves} of ${s.board.tiles.len()} tiles painted per move\n"
+        out = "$out${all.line()}\n${events.line()}\n${grow.line()}\n${paint.line()}\n${screen.line()}\n${ups.line()}\n"
+    }
+    out
+}

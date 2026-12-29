@@ -1,0 +1,115 @@
+/// Writes a sigil as SVG. The whole body is one closed path that a stencil cutter can follow; liquid
+/// metal adds its shading underneath.
+namespace sigil
+
+const SCALE: f32 = 500.0
+
+/// `x` with two decimals.
+priv fn push_num(mut out: str, x: f32) {
+    let n = std.f32.round(x * 100.0).to_i64()
+    if n < 0 { out.push("-") }
+    let m = (if n < 0 { 0 - n } else { n }).to_u64()
+    std.text.push_u64(mut out, m / 100)
+    let f = m % 100
+    if f > 0 {
+        out.push(if f < 10 { ".0" } else { "." })
+        std.text.push_u64(mut out, f)
+    }
+}
+
+priv fn push_pt(mut out: str, p: P) {
+    push_num(mut out, p.x)
+    out.push(" ")
+    push_num(mut out, p.y)
+}
+
+pub fn hex(c: ui.Color) -> str {
+    let digits = "0123456789abcdef"
+    let out = "#"
+    for ch in [c.r, c.g, c.b] {
+        let s = if ch <= 0.0031308 { ch * 12.92 } else { 1.055 * std.f32.pow(ch, 1.0 / 2.4) - 0.055 }
+        let n = (ui.clamp01(s) * 255.0 + 0.5).to_u64()
+        out.push(digits[n / 16..n / 16 + 1])
+        out.push(digits[n % 16..n % 16 + 1])
+    }
+    out
+}
+
+/// The body's contour as path data: every loop closed, holes included.
+priv fn contour(mut out: str, body: Flesh) {
+    for q in 0..body.loops.len() {
+        let end = if q + 1 < body.loops.len() { body.loops[q + 1] } else { body.edges.len() }
+        for i in body.loops[q]..end {
+            let e = body.edges[i]
+            if i == body.loops[q] { out.push("M"); push_pt(mut out, scaled(e.a)) }
+            out.push("Q")
+            push_pt(mut out, scaled(e.c))
+            out.push(" ")
+            push_pt(mut out, scaled(e.b))
+        }
+        out.push("Z")
+    }
+}
+
+priv fn scaled(p: P) -> P { P { x: p.x * SCALE, y: p.y * SCALE } }
+
+/// Only the body, with no ground, cropped to itself: for logos and ornaments.
+pub fn to_mark_svg(d: Design, flow: f32, ink: str) -> str {
+    let body = fuse(d, flow, 700.0)
+    let lo = P { x: 9.0, y: 9.0 }
+    let hi = P { x: -9.0, y: -9.0 }
+    for e in body.edges {
+        lo = P { x: std.f32.min(lo.x, e.b.x), y: std.f32.min(lo.y, e.b.y) }
+        hi = P { x: std.f32.max(hi.x, e.b.x), y: std.f32.max(hi.y, e.b.y) }
+    }
+    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\""
+    push_pt(mut out, scaled(P { x: lo.x - 0.01, y: lo.y - 0.01 }))
+    out.push(" ")
+    push_pt(mut out, scaled(P { x: hi.x - lo.x + 0.02, y: hi.y - lo.y + 0.02 }))
+    out.push("\"><path fill=\"$ink\" fill-rule=\"evenodd\" d=\"")
+    contour(mut out, body)
+    out.push("\"/></svg>\n")
+    out
+}
+
+pub fn to_svg(d: Design, flow: f32, line: Line, skin: Skin) -> str {
+    let pal = skin.palette()
+    let body = fuse(d, flow, 520.0)
+    let half = P { x: 1.0, y: 1.0 }
+    for p in d.work.pts { half = P { x: std.f32.max(half.x, std.f32.abs(p.x)), y: std.f32.max(half.y, std.f32.abs(p.y)) } }
+    let hw = (half.x + 0.08) * SCALE
+    let hh = (half.y + 0.08) * SCALE
+    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\""
+    push_pt(mut out, P { x: 0.0 - hw, y: 0.0 - hh })
+    out.push(" ")
+    push_pt(mut out, P { x: hw * 2.0, y: hh * 2.0 })
+    out.push("\">\n<rect x=\"")
+    push_num(mut out, 0.0 - hw)
+    out.push("\" y=\"")
+    push_num(mut out, 0.0 - hh)
+    out.push("\" width=\"")
+    push_num(mut out, hw * 2.0)
+    out.push("\" height=\"")
+    push_num(mut out, hh * 2.0)
+    out.push("\" fill=\"${hex(pal.bg)}\"/>\n")
+    if line is .Liquid {
+        let shades = metal(pal)
+        for i in 0..17u64 {
+            out.push("<path fill=\"none\" stroke=\"${hex(shades[i])}\" stroke-width=\"")
+            push_num(mut out, body.row * SCALE * 1.25)
+            out.push("\" d=\"")
+            for s in body.spans {
+                if shade_of(s, 0.0) != i { continue }
+                out.push("M")
+                push_pt(mut out, scaled(P { x: s.x0, y: s.y }))
+                out.push("H")
+                push_num(mut out, s.x1 * SCALE)
+            }
+            out.push("\"/>\n")
+        }
+    }
+    out.push("<path fill=\"${if line is .Solid { hex(pal.ink) } else { "none" }}\" fill-rule=\"evenodd\" stroke=\"${hex(pal.ink)}\" stroke-width=\"${if line is .Solid { "0" } else { "2" }}\" stroke-linejoin=\"round\" d=\"")
+    contour(mut out, body)
+    out.push("\"/>\n</svg>\n")
+    out
+}

@@ -1,0 +1,74 @@
+/// The name, written with the same blades as the art: tapered strokes, thorns and one line running
+/// through every letter.
+namespace sigil
+
+/// `Gen.through`, sampled finely enough to be looked at up close.
+priv fn Gen.stroke(mut g: Gen, ctl: [P], w: f32, prof: Prof) -> u64 {
+    let at = g.w.pts.len()
+    let n = ctl.len()
+    for i in 0..n - 1 {
+        let a = ctl[if i == 0 { 0 } else { i - 1 }]
+        let e = ctl[std.num.min<u64>(i + 2, n - 1)]
+        for j in 0..18u64 {
+            let t = j.to_f32() / 18.0
+            g.w.pts.push(P { x: spline(a.x, ctl[i].x, ctl[i + 1].x, e.x, t), y: spline(a.y, ctl[i].y, ctl[i + 1].y, e.y, t) })
+        }
+    }
+    g.w.pts.push(ctl[n - 1])
+    g.w.blades.push(Blade { at, n: g.w.pts.len() - at, w, prof, t0: 0.0, t1: 1.0, solo: true })
+    g.w.blades.len() - 1
+}
+
+/// One upright of a letter: a belly between two points, each kicked sideways like a pen's nib.
+priv fn Gen.stem(mut g: Gen, x: f32, top: f32, foot: f32, w: f32) -> u64 {
+    g.stroke([P { x: x - 0.085, y: top + 0.075 }, P { x: x - 0.012, y: top }, P { x: x + 0.006, y: lerp(top, foot, 0.35) }, P { x: x - 0.004, y: lerp(top, foot, 0.72) }, P { x: x + 0.022, y: foot }, P { x: x + 0.105, y: foot - 0.075 }], w, .Moon)
+}
+
+/// An i's dot: a flame leaning over its stem, held by a hair.
+priv fn Gen.flame(mut g: Gen, x: f32, y: f32) {
+    let _ = g.stroke([P { x: x - 0.075, y: y + 0.03 }, P { x, y: y + 0.015 }, P { x: x + 0.045, y: y - 0.055 }, P { x: x + 0.03, y: y - 0.17 }], 0.044, .Moon)
+    let _ = g.stroke([P { x: x + 0.012, y: y - 0.02 }, P { x: x - 0.004, y: y + 0.10 }, P { x: x - 0.010, y: y + 0.24 }], 0.010, .Rope)
+}
+
+pub fn wordmark() -> Design {
+    let g = Gen.new(Cfg { form: .Blank, seed: 3, detail: 3, thorns: 0.5, curl: 0.2, weight: 0.75, growth: 0.3 })
+    // S: one sweep, heaviest through the middle, with a needle out of each end.
+    let _ = g.stroke([P { x: -0.80, y: -0.20 }, P { x: -0.86, y: -0.40 }, P { x: -1.06, y: -0.47 }, P { x: -1.20, y: -0.33 }, P { x: -1.10, y: -0.15 }, P { x: -0.90, y: -0.02 }, P { x: -0.83, y: 0.14 }, P { x: -0.98, y: 0.27 }, P { x: -1.20, y: 0.20 }, P { x: -1.27, y: 0.00 }], 0.072, .Moon)
+    let _ = g.stroke([P { x: -1.12, y: -0.45 }, P { x: -0.96, y: -0.50 }, P { x: -0.76, y: -0.46 }, P { x: -0.60, y: -0.60 }], 0.030, .Moon)
+    let _ = g.stroke([P { x: -0.86, y: 0.22 }, P { x: -1.04, y: 0.31 }, P { x: -1.28, y: 0.29 }, P { x: -1.55, y: 0.40 }], 0.030, .Moon)
+    let _ = g.stroke([P { x: -1.16, y: -0.22 }, P { x: -1.30, y: -0.26 }, P { x: -1.46, y: -0.20 }], 0.020, .Moon)
+    // i, i and l stand on the same foot.
+    let _ = g.stem(-0.52, -0.19, 0.26, 0.056)
+    g.flame(-0.52, -0.33)
+    let _ = g.stem(0.40, -0.19, 0.26, 0.056)
+    g.flame(0.40, -0.33)
+    let _ = g.stroke([P { x: 0.62, y: -0.42 }, P { x: 0.70, y: -0.56 }, P { x: 0.735, y: -0.34 }, P { x: 0.715, y: 0.0 }, P { x: 0.745, y: 0.24 }, P { x: 0.86, y: 0.25 }, P { x: 1.00, y: 0.12 }], 0.052, .Moon)
+    // g: a bowl, a back that falls below the line, and a tail that comes round under the word.
+    let _ = g.stroke([P { x: 0.10, y: -0.13 }, P { x: -0.04, y: -0.21 }, P { x: -0.18, y: -0.12 }, P { x: -0.20, y: 0.06 }, P { x: -0.10, y: 0.21 }, P { x: 0.04, y: 0.16 }, P { x: 0.12, y: 0.00 }], 0.052, .Moon)
+    let _ = g.stroke([P { x: 0.20, y: -0.30 }, P { x: 0.10, y: -0.18 }, P { x: 0.112, y: 0.04 }, P { x: 0.112, y: 0.30 }, P { x: 0.02, y: 0.49 }, P { x: -0.16, y: 0.52 }, P { x: -0.32, y: 0.42 }, P { x: -0.62, y: 0.47 }], 0.050, .Moon)
+    // The line that carries on from letter to letter.
+    let _ = g.stroke([P { x: -0.86, y: 0.10 }, P { x: -0.74, y: 0.16 }, P { x: -0.62, y: 0.02 }, P { x: -0.52, y: -0.08 }], 0.017, .Rope)
+    let _ = g.stroke([P { x: -0.52, y: 0.18 }, P { x: -0.40, y: 0.24 }, P { x: -0.30, y: 0.12 }, P { x: -0.18, y: 0.04 }], 0.017, .Rope)
+    let _ = g.stroke([P { x: 0.11, y: 0.10 }, P { x: 0.20, y: 0.14 }, P { x: 0.30, y: 0.00 }, P { x: 0.40, y: -0.08 }], 0.017, .Rope)
+    let _ = g.stroke([P { x: 0.40, y: 0.18 }, P { x: 0.52, y: 0.24 }, P { x: 0.62, y: 0.12 }, P { x: 0.72, y: 0.04 }], 0.017, .Rope)
+    // Needles: out past the l, up its back, and down off the g.
+    let _ = g.stroke([P { x: 0.73, y: 0.10 }, P { x: 0.90, y: 0.06 }, P { x: 1.18, y: 0.12 }, P { x: 1.55, y: 0.02 }], 0.026, .Horn)
+    let _ = g.stroke([P { x: 0.725, y: -0.30 }, P { x: 0.80, y: -0.40 }, P { x: 0.84, y: -0.62 }], 0.022, .Horn)
+    let _ = g.stroke([P { x: 0.06, y: 0.42 }, P { x: 0.12, y: 0.52 }, P { x: 0.13, y: 0.76 }], 0.024, .Horn)
+    // Thorns, each leaning the way its stroke runs.
+    for (x, y, head, side, len) in [(-1.13f32, -0.42f32, -2.5f32, 1.0f32, 0.26f32), (-0.99f32, -0.08f32, 0.75f32, -1.0f32, 0.20f32), (-0.88f32, 0.02f32, 0.9f32, -1.0f32, 0.24f32), (-0.19f32, -0.02f32, 1.9f32, 1.0f32, 0.22f32), (-0.12f32, 0.17f32, 1.2f32, 1.0f32, 0.20f32), (0.72f32, -0.10f32, -1.6f32, -1.0f32, 0.24f32), (0.02f32, 0.49f32, 2.6f32, -1.0f32, 0.22f32), (-0.52f32, 0.10f32, 1.7f32, 1.0f32, 0.17f32), (0.40f32, 0.10f32, 1.7f32, 1.0f32, 0.17f32)] {
+        let _ = g.sweep(Sweep { from: P { x, y }, head: head + side * 0.3, len, k0: side * 0.3, k1: side * 1.9, w: 0.022 + len * 0.04 })
+    }
+    let d = Design { work: move g.w }
+    d.seal()
+    move d
+}
+
+/// A long rule for between sections: one drawn spine under two mirrors, with an eye at its heart.
+pub fn divider() -> Design {
+    let arm = Mark { tool: .Spine, grower: .Horns, size: 0.46, pts: [] }
+    for i in 0..40u64 { let u = i.to_f32() / 39.0; arm.pts.push(P { x: lerp(0.16, 1.70, u), y: 0.05 * std.f32.sin(u * 9.4) }) }
+    let needle = Mark { tool: .Blade, grower: .Wire, size: 0.45, pts: [P { x: 1.45, y: 0.0 }, P { x: 1.9, y: 0.0 }, P { x: 2.4, y: 0.0 }] }
+    let eye = Mark { tool: .Eye, grower: .Wire, size: 1.2, pts: [P { x: 0.0, y: 0.0 }, P { x: 0.16, y: 0.0 }] }
+    build(Cfg { form: .Blank, seed: 21, detail: 8, sym: 11, growth: 0.25, thorns: 0.7, curl: 0.35, weight: 0.35, flow: 0.2 }, [], [move eye, move arm, move needle])
+}

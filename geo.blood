@@ -1,0 +1,491 @@
+/// Tapered blades: the one mark every sigil is made of. A blade is a sampled centre line plus a
+/// width profile; forms, thorns, scrolls and hand-drawn strokes are all blades.
+namespace sigil
+
+/// A point in sigil space: the origin is the centre, y points down, and a sigil fits in -1..1.
+@derive(Copy, Eq, Show)
+pub struct P { x: f32, y: f32 }
+
+pub fn P.dist(a: P, b: P) -> f32 {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    std.f32.sqrt(dx * dx + dy * dy)
+}
+
+pub fn P.lerp(a: P, b: P, t: f32) -> P { P { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t } }
+
+pub fn lerp(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// Smooth 0..1 ramp of `x` between `lo` and `hi`.
+pub fn ramp(x: f32, lo: f32, hi: f32) -> f32 {
+    let t = ui.clamp01((x - lo) / (hi - lo))
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Spreads nearby seeds far apart.
+@overflow(wrap)
+pub fn scramble(n: u64) -> u64 {
+    let x: u64 = n + 11400714819323198485u64
+    x = (x ^ (x >> 30)) * 13787848793156543929u64
+    x = (x ^ (x >> 27)) * 10723151780598845931u64
+    x ^ (x >> 31)
+}
+
+/// A repeatable random stream: the same seed always cuts the same sigil.
+@derive(Copy)
+pub struct Rng { s: u64 }
+
+pub fn Rng.new(seed: u64) -> Rng { Rng { s: scramble(seed) | 1u64 } }
+
+@overflow(wrap)
+pub fn Rng.next(mut r: Rng) -> u64 {
+    let x = r.s
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    r.s = x
+    x
+}
+
+pub fn Rng.unit(mut r: Rng) -> f32 { (r.next() >> 40).to_f32() / 16777216.0 }
+pub fn Rng.range(mut r: Rng, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * r.unit() }
+pub fn Rng.jit(mut r: Rng, a: f32) -> f32 { r.range(0.0 - a, a) }
+pub fn Rng.chance(mut r: Rng, p: f32) -> bool { r.unit() < p }
+
+/// How a blade's width runs from root to tip.
+@derive(Copy, Eq)
+pub enum Prof { Moon, Horn, Hook, Rope, Limb }
+
+pub fn Prof.at(p: Prof, u: f32) -> f32 {
+    let k = ui.clamp01(1.0 - u)
+    match p {
+        // A crescent: fat belly, two needles.
+        .Moon => std.f32.pow(std.f32.sin(std.f32.PI * ui.clamp01(u)), 1.25)
+        // Rooted wide, drawn out to a long needle.
+        .Horn => 0.55 * std.f32.pow(k, 1.9) + 0.45 * std.f32.pow(k, 0.7) + 0.16 * std.f32.sin(std.f32.PI * k * k)
+        // Keeps its body round the bend, then closes fast.
+        .Hook => (0.72 + 0.28 * std.f32.sin(std.f32.PI * u)) * std.f32.pow(k, 0.55)
+        // Never quite closes, so other marks can join its ends.
+        .Rope => 0.45 + 0.55 * std.f32.sin(std.f32.PI * ui.clamp01(u))
+        // One link of a drawn spine: `Blade.radius` runs it from `w` to `w1`.
+        .Limb => 1.0
+    }
+}
+
+/// One mark: `n` samples from `at` in `Work.pts`, `w` its half width, and when it grows (`t0`..`t1`).
+/// `solo` marks sit on the axis and are not copied by symmetry.
+@derive(Copy)
+pub struct Blade {
+    at: u64
+    n: u64
+    w: f32
+    prof: Prof
+    t0: f32
+    t1: f32
+    solo: bool
+    w1: f32 = 0.0
+    /// Blades in a row with the same group (not 0) are one unbroken line.
+    group: u64 = 0
+}
+
+pub struct Work {
+    pts: Vec<P> = []
+    blades: Vec<Blade> = []
+}
+
+@derive(Copy, Eq)
+pub enum Form { Link, Spine, Mask, Heart, Tendril, Halo, Blank }
+
+/// Everything that decides a sigil's shape. `seed` picks the structure, `detail` the ornament.
+@derive(Copy, Eq)
+pub struct Cfg {
+    form: Form = .Link
+    seed: u64 = 1
+    detail: u64 = 1
+    growth: f32 = 0.6
+    thorns: f32 = 0.5
+    curl: f32 = 0.5
+    weight: f32 = 0.5
+    /// How far joints web together.
+    flow: f32 = 0.5
+    chaos: f32 = 0.3
+    /// Tens: how many turns about the centre (1 is none). Units: how many mirror axes (0 to 2).
+    sym: u64 = 10
+}
+
+pub struct Gen {
+    w: Work
+    cfg: Cfg
+    r: Rng
+    d: Rng
+    /// Below 1 for a small pen: how far the thinnest blades may shrink with it.
+    fine: f32 = 1.0
+}
+
+pub fn Gen.new(cfg: Cfg) -> Gen {
+    Gen { w: Work {}, cfg, r: Rng.new(cfg.seed), d: Rng.new(scramble(cfg.detail) ^ cfg.seed) }
+}
+
+priv fn Gen.close_blade(mut g: Gen, at: u64, w: f32, prof: Prof, t0: f32, t1: f32) -> u64 {
+    // Never so thin that nothing can hold on to it.
+    let heavy = std.f32.max(w * (0.30 + 0.75 * g.cfg.weight), 0.0056 * g.fine)
+    g.w.blades.push(Blade { at, n: g.w.pts.len() - at, w: heavy, prof, t0, t1, solo: false })
+    g.w.blades.len() - 1
+}
+
+/// What one sweep does: leave `from` heading `head`, run `len`, and turn at a rate going from `k0`
+/// to `k1` (radians over the whole length). `pow` above 1 saves the turn for the tip.
+@derive(Copy)
+pub struct Sweep {
+    from: P
+    head: f32
+    len: f32
+    k0: f32 = 0.0
+    k1: f32 = 0.0
+    pow: f32 = 1.0
+    w: f32 = 0.01
+    prof: Prof = .Horn
+    t0: f32 = 0.0
+    t1: f32 = 1.0
+}
+
+pub fn Gen.sweep(mut g: Gen, s: Sweep) -> u64 {
+    let turn = std.f32.abs(s.k0) + std.f32.abs(s.k1)
+    let n = std.num.clamp<f32>(8.0 + s.len * 26.0 + turn * 2.4, 10.0, 72.0).to_u64()
+    let at = g.w.pts.len()
+    let p = s.from
+    let step = s.len / n.to_f32()
+    g.w.pts.push(p)
+    for i in 0..n {
+        let u = (i.to_f32() + 0.5) / n.to_f32()
+        let a = s.head + s.k0 * u + (s.k1 - s.k0) * std.f32.pow(u, s.pow + 1.0) / (s.pow + 1.0)
+        p = P { x: p.x + std.f32.cos(a) * step, y: p.y + std.f32.sin(a) * step }
+        g.w.pts.push(p)
+    }
+    g.close_blade(at, s.w, s.prof, s.t0, s.t1)
+}
+
+/// A blade through `ctl`, rounded with a Catmull-Rom curve.
+pub fn Gen.through(mut g: Gen, ctl: [P], w: f32, prof: Prof, t0: f32, t1: f32) -> u64 {
+    let at = g.w.pts.len()
+    let n = ctl.len()
+    if n > 1 {
+        for i in 0..n - 1 {
+            let a = ctl[if i == 0 { 0 } else { i - 1 }]
+            let b = ctl[i]
+            let c = ctl[i + 1]
+            let e = ctl[std.num.min<u64>(i + 2, n - 1)]
+            let steps = std.num.clamp<f32>(P.dist(b, c) * 34.0, 3.0, 26.0).to_u64()
+            for j in 0..steps {
+                let t = j.to_f32() / steps.to_f32()
+                g.w.pts.push(P { x: spline(a.x, b.x, c.x, e.x, t), y: spline(a.y, b.y, c.y, e.y, t) })
+            }
+        }
+    }
+    if n > 0 { g.w.pts.push(ctl[n - 1]) }
+    g.close_blade(at, w, prof, t0, t1)
+}
+
+pub fn spline(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
+    let t2 = t * t
+    let t3 = t2 * t
+    0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2 + (3.0 * b - a - 3.0 * c + d) * t3)
+}
+
+/// The point at `u` along blade `b` and its heading there.
+pub fn Work.spot(w: Work, b: Blade, u: f32) -> (P, f32) {
+    if b.n < 2 { return (if b.n == 1 { w.pts[b.at] } else { P { x: 0.0, y: 0.0 } }, 0.0) }
+    let f = ui.clamp01(u) * (b.n - 1).to_f32()
+    let i = std.num.min<u64>(f.to_u64(), b.n - 2)
+    let p = w.pts[b.at + i]
+    let q = w.pts[b.at + i + 1]
+    (P.lerp(p, q, f - i.to_f32()), std.f32.atan2(q.y - p.y, q.x - p.x))
+}
+
+/// A crescent from `a` to `b`, bowed sideways by `sag` of its length. It overshoots both ends by
+/// `over`, and the overshoot kicks back the other way: the spur at every joint.
+pub fn Gen.bow(mut g: Gen, a: P, b: P, sag: f32, over: f32, w: f32, t0: f32, t1: f32) -> u64 {
+    let at = g.w.pts.len()
+    let n: u64 = 14 + (P.dist(a, b) * 40.0).to_u64()
+    for i in 0..n + 1 {
+        let u = lerp(0.0 - over, 1.0 + over, i.to_f32() / n.to_f32())
+        let s = sag * 4.0 * u * (1.0 - u)
+        g.w.pts.push(P { x: a.x + (b.x - a.x) * u + (b.y - a.y) * s, y: a.y + (b.y - a.y) * u - (b.x - a.x) * s })
+    }
+    g.close_blade(at, w, .Moon, t0, t1)
+}
+
+/// A crescent wrapped round the hole at `c`, from angle `a0` through `span`. Its ends peel off the
+/// circle by `flare` and become thorns.
+pub fn Gen.hug(mut g: Gen, c: P, rx: f32, ry: f32, a0: f32, span: f32, flare: f32, w: f32, t0: f32, t1: f32) -> u64 {
+    let at = g.w.pts.len()
+    let n: u64 = 16 + (std.f32.abs(span) * (rx + ry) * 24.0).to_u64()
+    for i in 0..n + 1 {
+        let u = i.to_f32() / n.to_f32()
+        let end = std.f32.max(ramp(u, 0.72, 1.0), 1.0 - ramp(u, 0.0, 0.28))
+        let far = 1.0 + flare * end * end
+        let (s, k) = std.f32.sin_cos(a0 + span * u)
+        g.w.pts.push(P { x: c.x + k * rx * far, y: c.y + s * ry * far })
+    }
+    g.close_blade(at, w, .Moon, t0, t1)
+}
+
+/// A closed cell: two crescents hugging one hole, their four ends spurring outward.
+pub fn Gen.cell(mut g: Gen, c: P, rx: f32, ry: f32, turn: f32, w: f32, t: f32) {
+    let flare = 0.22 + 0.42 * g.cfg.thorns
+    let lap: f32 = 3.75
+    let _ = g.hug(c, rx, ry, turn, lap, flare * g.d.range(0.6, 1.3), w, t, t + 0.25)
+    let _ = g.hug(c, rx, ry, turn + std.f32.PI, lap, flare * g.d.range(0.6, 1.3), w * g.d.range(0.7, 1.0), t + 0.05, t + 0.3)
+}
+
+/// Leaves the parent along its own line, then peels away to a needle. `side` is 1 or -1.
+pub fn Gen.thorn(mut g: Gen, from: P, head: f32, side: f32, len: f32, w: f32, t: f32) -> u64 {
+    let bend = g.d.range(0.45, 1.05)
+    let tip = if g.d.chance(0.3) { -1.6 } else { 2.2 }
+    g.sweep(Sweep {
+        from, head: head + side * 0.42, len
+        k0: side * bend, k1: side * bend * tip, w, prof: .Horn, t0: t, t1: t + 0.16
+    })
+}
+
+/// A flame-shaped C that turns back toward its parent.
+pub fn Gen.hook(mut g: Gen, from: P, head: f32, side: f32, size: f32, w: f32, t: f32) -> u64 {
+    let turn = 3.2 + 2.6 * g.cfg.curl + g.d.jit(0.5)
+    g.sweep(Sweep {
+        from, head: head + side * 0.55, len: size * 1.9
+        k0: 0.0 - side * 0.5, k1: side * turn * 2.0, pow: 0.9, w, prof: .Hook, t0: t, t1: t + 0.22
+    })
+}
+
+/// Which side ornament grows on.
+@derive(Copy, Eq)
+pub enum Side { Left, Right, Both }
+
+/// Grows `count` thorns and hooks out of blade `b` between `u0` and `u1`.
+pub fn Gen.dress(mut g: Gen, b: u64, u0: f32, u1: f32, count: u64, side: Side, size: f32) {
+    let host = g.w.blades[b]
+    for i in 0..count {
+        let u = ui.clamp01(u0 + (u1 - u0) * (i.to_f32() + 0.5 + g.d.jit(0.32)) / count.to_f32())
+        let (p, h) = g.w.spot(host, u)
+        let s: f32 = match side {
+            .Left => -1.0
+            .Right => 1.0
+            .Both => if i % 2 == 0 { 1.0 } else { -1.0 }
+        }
+        let t = lerp(host.t0, host.t1, u)
+        let reach = size * g.d.range(0.6, 1.25)
+        let w = std.num.clamp<f32>(reach * 0.125, 0.009 * g.fine, 0.030)
+        if g.d.chance(g.cfg.curl * 0.55) {
+            let _ = g.hook(p, h, s, reach * 0.62, w, t)
+        } else {
+            let long = reach * (0.45 + 1.1 * g.cfg.thorns)
+            let c = g.thorn(p, h, s, long, w, t)
+            // A second claw off the back of the first, so the pair reads as a flame.
+            if g.d.chance(g.cfg.growth * 0.55) {
+                let (q, k) = g.w.spot(g.w.blades[c], 0.22)
+                let _ = g.thorn(q, k, 0.0 - s, long * 0.5, w * 0.75, t + 0.06)
+            }
+            if g.d.chance(g.cfg.thorns * 0.4) {
+                let _ = g.thorn(p, h + std.f32.PI, 0.0 - s, long * 0.4, w * 0.9, t)
+            }
+        }
+    }
+}
+
+/// Marks blade `b` as sitting on the axis.
+pub fn Gen.solo(mut g: Gen, b: u64) { g.w.blades[b].solo = true }
+
+/// Copies every blade around the centre, one whole copy after another.
+pub fn Work.repeated(w: Work, sym: u64) -> Work {
+    let out = Work {}
+    for c in 0..copies(sym) {
+        for b in w.blades {
+            if c > 0 && b.solo { continue }
+            let at = out.pts.len()
+            for q in 0..b.n { out.pts.push(turned(w.pts[b.at + q], c, sym)) }
+            out.blades.push(Blade { at, group: if b.group == 0 { 0 } else { b.group * 64 + c }, ..b })
+        }
+    }
+    out
+}
+
+/// How many copies of each blade symmetry `sym` makes.
+pub fn copies(sym: u64) -> u64 { sym / 10 * (match sym % 10 { 0 => 1u64, 1 => 2, _ => 4 }) }
+
+/// `p` under copy `c` of symmetry `sym`: mirrored first, then turned.
+pub fn turned(p: P, c: u64, sym: u64) -> P {
+    if c == 0 { return p }
+    let turns = sym / 10
+    let flip = c / turns
+    let x = if flip % 2 == 1 { 0.0 - p.x } else { p.x }
+    let y = if flip >= 2 { 0.0 - p.y } else { p.y }
+    if c % turns == 0 { return P { x, y } }
+    let (s, k) = std.f32.sin_cos(std.f32.TAU * (c % turns).to_f32() / turns.to_f32())
+    P { x: x * k - y * s, y: x * s + y * k }
+}
+
+/// Moves and scales the work to fill -1..1, and stretches its timing to 0..1.
+pub fn Work.settled(move w: Work, center_x: bool, center_y: bool) -> Work {
+    if w.pts.is_empty() { return move w }
+    let lo = w.pts[0]
+    let hi = w.pts[0]
+    for p in w.pts {
+        lo = P { x: std.f32.min(lo.x, p.x), y: std.f32.min(lo.y, p.y) }
+        hi = P { x: std.f32.max(hi.x, p.x), y: std.f32.max(hi.y, p.y) }
+    }
+    let cx = if center_x { (lo.x + hi.x) * 0.5 } else { 0.0 }
+    let cy = if center_y { (lo.y + hi.y) * 0.5 } else { 0.0 }
+    let rx = std.f32.max(hi.x - cx, cx - lo.x)
+    let ry = std.f32.max(hi.y - cy, cy - lo.y)
+    let k = 1.0 / std.f32.max(std.f32.max(rx, ry), 0.05)
+    for i in 0..w.pts.len() {
+        let p = w.pts[i]
+        w.pts[i] = P { x: (p.x - cx) * k, y: (p.y - cy) * k }
+    }
+    for i in 0..w.blades.len() { w.blades[i].w = w.blades[i].w * k }
+    w.retimed(0)
+    move w
+}
+
+/// Stretches the timing of blades from `first` on to 0..1. Earlier blades are already there.
+pub fn Work.retimed(mut w: Work, first: u64) {
+    let last: f32 = 0.01
+    for i in first..w.blades.len() { last = std.f32.max(last, w.blades[i].t1) }
+    for i in 0..w.blades.len() {
+        let old = i < first
+        w.blades[i].t0 = if old { -1.0 } else { w.blades[i].t0 / last }
+        w.blades[i].t1 = if old { -1.0 } else { w.blades[i].t1 / last }
+    }
+}
+
+/// Adds every blade of `more`.
+pub fn Work.absorb(mut w: Work, more: Work) {
+    let base = w.pts.len()
+    for p in more.pts { w.pts.push(p) }
+    for b in more.blades { w.blades.push(Blade { at: b.at + base, ..b }) }
+}
+
+priv fn root_of(up: Vec<u64>, i: u64) -> u64 {
+    let r = i
+    while up[r] != r { r = up[r] }
+    r
+}
+
+/// The closest pair of samples of blades `a` and `b`, and the bare skin left between them. Needle
+/// tips do not count: a joint there would be too thin to hold.
+/// Stops early once the gap is under `enough`.
+priv fn Work.gap(w: Work, a: Blade, b: Blade, enough: f32) -> (P, P, f32) {
+    let best: f32 = 99.0
+    let p = w.pts[a.at]
+    let q = w.pts[b.at]
+    for i in 0..a.n {
+        if i % 2 == 1 && i + 1 < a.n { continue }
+        let x = w.pts[a.at + i]
+        let wide = a.radius(i.to_f32() / (a.n - 1).to_f32())
+        if wide < 0.0045 { continue }
+        for j in 0..b.n {
+            if j % 2 == 1 && j + 1 < b.n { continue }
+            let y = w.pts[b.at + j]
+            let wide2 = b.radius(j.to_f32() / (b.n - 1).to_f32())
+            if wide2 < 0.0045 { continue }
+            let d = P.dist(x, y) - wide - wide2
+            if d < best {
+                best = d
+                p = x
+                q = y
+                if d < enough { return (p, q, best) }
+            }
+        }
+    }
+    (p, q, best)
+}
+
+/// Which of the first `n` blades passes through `p`; `n` when none does.
+priv fn Work.holder(w: Work, p: P, n: u64) -> u64 {
+    for i in 0..n {
+        let b = w.blades[i]
+        for q in 0..b.n { if P.dist(w.pts[b.at + q], p) < 0.0004 { return i } }
+    }
+    n
+}
+
+/// Ties every loose group of blades to the rest with a short tendon, repeated by the symmetry, so
+/// the whole piece is one body.
+pub fn Work.joined(move w: Work, sym: u64) -> Work {
+    let n = w.blades.len()
+    if n < 2 { return move w }
+    let up: Vec<u64> = []
+    for i in 0..n { up.push(i) }
+    let boxes: Vec<(P, P)> = []
+    for b in w.blades {
+        let lo = w.pts[b.at]
+        let hi = lo
+        for i in 0..b.n {
+            let p = w.pts[b.at + i]
+            lo = P { x: std.f32.min(lo.x, p.x), y: std.f32.min(lo.y, p.y) }
+            hi = P { x: std.f32.max(hi.x, p.x), y: std.f32.max(hi.y, p.y) }
+        }
+        boxes.push((lo, hi))
+    }
+    for i in 0..n {
+        for j in i + 1..n {
+            if root_of(up, i) == root_of(up, j) { continue }
+            let (al, ah) = boxes[i]
+            let (bl, bh) = boxes[j]
+            let m: f32 = 0.05
+            if al.x > bh.x + m || bl.x > ah.x + m || al.y > bh.y + m || bl.y > ah.y + m { continue }
+            let (_, _, d) = w.gap(w.blades[i], w.blades[j], -0.004)
+            if d < -0.004 {
+                let a = root_of(up, i)
+                let b = root_of(up, j)
+                up[a] = b
+                // Keeps the chains short.
+                up[i] = b
+                up[j] = b
+            }
+        }
+    }
+    for _ in 0..60u64 {
+        let main = root_of(up, 0)
+        let best: f32 = 99.0
+        let hit: Option<(u64, u64, P, P)> = .None
+        for i in 0..n {
+            if root_of(up, i) != main { continue }
+            for j in 0..n {
+                if root_of(up, j) == main { continue }
+                let (al, ah) = boxes[i]
+                let (bl, bh) = boxes[j]
+                let far = std.f32.max(std.f32.max(al.x - bh.x, bl.x - ah.x), std.f32.max(al.y - bh.y, bl.y - ah.y))
+                if far > best { continue }
+                let (p, q, d) = w.gap(w.blades[i], w.blades[j], -9.0)
+                if d < best { best = d; hit = .Some((i, j, p, q)) }
+            }
+        }
+        let .Some(h) = hit else { break }
+        let (i, j, p, q) = h
+        let a = w.blades[i]
+        let t = std.f32.min(a.t1, w.blades[j].t1)
+        for c in 0..copies(sym) {
+            let at = w.pts.len()
+            let p2 = turned(p, c, sym)
+            let q2 = turned(q, c, sym)
+            for s in 0..9u64 {
+                let u = lerp(-0.12, 1.12, s.to_f32() / 8.0)
+                let bow = 0.16 * 4.0 * u * (1.0 - u) * (if c / (sym / 10) == 1 || c / (sym / 10) == 2 { -1.0 } else { 1.0 })
+                w.pts.push(P { x: p2.x + (q2.x - p2.x) * u + (q2.y - p2.y) * bow, y: p2.y + (q2.y - p2.y) * u - (q2.x - p2.x) * bow })
+            }
+            w.blades.push(Blade { at, n: 9, w: 0.011, prof: .Rope, t0: t, t1: t + 0.05, solo: true })
+        }
+        up[root_of(up, j)] = main
+        // The tendon's copies tie the copies of this pair too.
+        for c in 1..copies(sym) {
+            let a2 = w.holder(turned(p, c, sym), n)
+            let b2 = w.holder(turned(q, c, sym), n)
+            if a2 < n && b2 < n {
+                let ra = root_of(up, a2)
+                up[ra] = root_of(up, b2)
+            }
+        }
+    }
+    move w
+}

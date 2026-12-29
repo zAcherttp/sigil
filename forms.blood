@@ -1,0 +1,274 @@
+/// The forms: what each kind of sigil is built from before symmetry. All of them speak the same
+/// language: round holes hugged by crescents, spurs at every joint, horns and long needles outside.
+namespace sigil
+
+/// Builds the sigil for `cfg` (or for a bound `word`, when there is one), then replays everything
+/// drawn over it. The flesh is tied into one body before the cuts open it.
+pub fn build(cfg: Cfg, word: Vec<Glyph>, marks: Vec<Mark>) -> Design {
+    let g = Gen.new(cfg)
+    match cfg.form {
+        .Link => link(mut g)
+        .Spine => spine(mut g)
+        .Mask => mask(mut g)
+        .Heart => heart(mut g)
+        .Tendril => tendril(mut g)
+        .Halo => halo(mut g)
+        .Blank => if !word.is_empty() { g.w = bind(word, cfg) }
+    }
+    let base = g.w.repeated(cfg.sym).joined(cfg.sym).settled(cfg.sym == 10, cfg.sym / 10 == 1 && cfg.sym % 10 < 2)
+    let d = Design { work: move base }
+    d.seal()
+    d.settle_spots(0)
+    for i in 0..marks.len() { d.add(cfg, marks[i], i, false) }
+    move d
+}
+
+pub fn path_len(line: Vec<P>) -> f32 {
+    let sum: f32 = 0.0
+    for i in 1..std.num.max<u64>(line.len(), 1) { sum += P.dist(line[i - 1], line[i]) }
+    sum
+}
+
+/// `line` with points closer than `gap` dropped, keeping both ends.
+pub fn thinned(line: Vec<P>, gap: f32) -> Vec<P> {
+    let out: Vec<P> = []
+    for i in 0..line.len() {
+        let last = i + 1 == line.len()
+        if out.is_empty() || last || P.dist(out[out.len() - 1], line[i]) >= gap { out.push(line[i]) }
+    }
+    out
+}
+
+/// A chain of round holes down a limb, each hugged by crescents, webbed where they touch.
+priv fn link(mut g: Gen) {
+    let count = 5 + (g.cfg.growth * 5.0).to_u64()
+    let lean = g.r.range(-0.34, 0.34)
+    let sway = g.r.range(0.05, 0.14) * (0.6 + g.cfg.chaos)
+    let phase = g.r.range(0.0, std.f32.TAU)
+    // Hole sizes first, so the chain can be spaced by them.
+    let rads: Vec<f32> = []
+    let total: f32 = 0.0
+    for i in 0..count {
+        let mid = std.f32.sin(std.f32.PI * (i.to_f32() + 0.5) / count.to_f32())
+        let r = lerp(0.055, 0.115, mid) * g.r.range(0.72, 1.35)
+        rads.push(r)
+        total += r * 2.0
+    }
+    let y = 0.0 - total * 0.5
+    let last = P { x: 0.0, y: y - 0.1 }
+    for i in 0..count {
+        let r = rads[i]
+        y += r
+        let u = i.to_f32() / (count - 1).to_f32()
+        let zig: f32 = if i % 2 == 0 { 1.0 } else { -1.0 }
+        let c = P { x: lean * (u - 0.5) + sway * std.f32.sin(phase + u * 5.0) + zig * r * 0.62, y }
+        y += r * 0.94
+        let t = 0.6 * u
+        let w = r * g.r.range(0.26, 0.40) + 0.008
+        let toward = std.f32.atan2(last.y - c.y, last.x - c.x)
+        let tall = g.r.range(1.0, 1.35)
+        if g.r.chance(0.72) {
+            g.cell(c, r, r * tall, toward - 0.25, w, t)
+        } else {
+            // An open claw instead of a closed hole.
+            let _ = g.hug(c, r, r * tall, toward - zig * 0.4, zig * 4.3, 0.35 + 0.4 * g.cfg.thorns, w * 1.2, t, t + 0.3)
+        }
+        // A horn thrown outward from the joint, following the limb.
+        let out = if c.x >= last.x { 1.0f32 } else { -1.0f32 }
+        let up: f32 = if g.r.chance(0.5) { -1.0 } else { 1.0 }
+        let from = P { x: c.x + zig * r * 0.98, y: c.y - up * r * 0.25 }
+        let long = g.r.range(0.30, 0.62) * (0.5 + 0.8 * g.cfg.thorns)
+        let b = g.sweep(Sweep {
+            from, head: if zig > 0.0 { up * g.r.range(0.45, 0.95) } else { std.f32.PI - up * g.r.range(0.45, 0.95) }, len: long
+            k0: zig * up * 0.5, k1: zig * up * g.r.range(0.8, 2.2), w: 0.028, t0: t + 0.15, t1: t + 0.4
+        })
+        g.dress(b, 0.08, 0.5, 1 + (g.cfg.growth * 1.6).to_u64(), if zig * up > 0.0 { .Left } else { .Right }, 0.22)
+        if g.r.chance(0.25 + 0.5 * g.cfg.growth) {
+            let _ = g.thorn(P { x: c.x - zig * r, y: c.y }, if up > 0.0 { std.f32.HALF_PI } else { 0.0 - std.f32.HALF_PI }, zig * up, long * 0.7, 0.017, t + 0.2)
+        }
+        let _ = out
+        last = c
+    }
+    // Long needles run out of both ends along the limb.
+    for e in 0..2u64 {
+        let dir: f32 = if e == 0 { -1.0 } else { 1.0 }
+        let r = if e == 0 { rads[0] } else { rads[count - 1] }
+        let c = if e == 0 { P { x: lean * -0.5 + sway * std.f32.sin(phase) + rads[0] * 0.62, y: 0.0 - total * 0.5 + rads[0] } } else { last }
+        for q in 0..3u64 {
+            let s = q.to_f32() - 1.0
+            let bend = g.r.range(0.2, 0.9) * (if s == 0.0 { 0.4 } else { s })
+            let _ = g.sweep(Sweep {
+                from: P { x: c.x + s * r * 0.8, y: c.y + dir * r * 0.72 }, head: dir * std.f32.HALF_PI - s * dir * g.r.range(0.05, 0.35)
+                len: g.r.range(0.34, 0.60) * (if q == 1 { 1.25 } else { 0.8 }), k0: bend * dir * 0.6, k1: bend * dir * -1.5
+                w: if q == 1 { 0.022 } else { 0.016 }, t0: 0.5, t1: 0.9
+            })
+        }
+    }
+}
+
+/// A back piece: a column of eyes, horns sprung from its joints, ribs slung between the horns.
+priv fn spine(mut g: Gen) {
+    let n = 4 + (g.cfg.growth * 3.0).to_u64()
+    let y: f32 = -0.78
+    let step = 1.45 / n.to_f32()
+    let tips: Vec<P> = []
+    for i in 0..n {
+        let u = i.to_f32() / (n - 1).to_f32()
+        let h = step * g.r.range(0.42, 0.50)
+        let wide = h * g.r.range(0.42, 0.95)
+        let c = P { x: 0.0, y: y + h }
+        let t = 0.45 * u
+        // Half of the eye; the mirror closes it.
+        let _ = g.hug(c, wide, h, 0.0 - std.f32.HALF_PI - 0.28, std.f32.PI + 0.56, 0.10, 0.012 + h * 0.13, t, t + 0.25)
+        if g.r.chance(0.35 + 0.6 * g.cfg.growth) {
+            let _ = g.hug(P { x: wide + h * 0.36, y: c.y + g.r.jit(0.03) }, h * 0.40, h * g.r.range(0.42, 0.72), std.f32.PI * 0.75, 4.6, 0.55, 0.015, t + 0.1, t + 0.35)
+        }
+        // The horn: out from the joint, then hooked up in the upper back and down in the lower.
+        let up: f32 = if u < 0.55 { -1.0 } else { 1.0 }
+        let long = lerp(0.98, 0.62, std.f32.abs(u - 0.12)) * g.r.range(0.80, 1.12) * (if i % 2 == 0 { 1.0 } else { 0.74 })
+        let from = P { x: wide * 0.75, y: c.y - up * h * 0.35 }
+        let b = g.sweep(Sweep {
+            from, head: up * g.r.range(-0.15, 0.55), len: long
+            k0: 0.0 - up * g.r.range(0.2, 1.1), k1: up * g.r.range(2.2, 4.2), pow: 1.1, w: 0.034, t0: t + 0.12, t1: t + 0.5
+        })
+        g.dress(b, 0.06, 0.80, 2 + (g.cfg.growth * 5.0).to_u64(), if up > 0.0 { .Left } else { .Right }, 0.26)
+        g.dress(b, 0.20, 0.70, 1 + (g.cfg.growth * 2.0).to_u64(), if up > 0.0 { .Right } else { .Left }, 0.17)
+        let (p, _) = g.w.spot(g.w.blades[b], g.r.range(0.40, 0.55))
+        tips.push(p)
+        y += h * 1.94
+    }
+    // Ribs tie each horn to the next, leaving long almond gaps.
+    for i in 1..tips.len() {
+        if !g.r.chance(0.45 + 0.6 * g.cfg.growth) { continue }
+        let b = g.bow(tips[i - 1], tips[i], g.r.range(-0.42, -0.16), g.r.range(0.20, 0.5), 0.019, 0.45, 0.8)
+        g.dress(b, 0.3, 0.75, 1 + (g.cfg.growth * 2.0).to_u64(), .Left, 0.15)
+    }
+    let a = g.sweep(Sweep { from: P { x: 0.0, y: -0.70 }, head: 0.0 - std.f32.HALF_PI, len: 0.40, w: 0.024, t0: 0.0, t1: 0.3 })
+    g.solo(a)
+    let z = g.sweep(Sweep { from: P { x: 0.0, y: y - 0.06 }, head: std.f32.HALF_PI, len: 0.55, w: 0.026, t0: 0.5, t1: 0.9 })
+    g.solo(z)
+    for q in 0..2u64 {
+        let s = q.to_f32()
+        let _ = g.sweep(Sweep { from: P { x: 0.02, y: y - 0.05 - 0.10 * s }, head: 1.15 - 0.45 * s, len: 0.44 - 0.06 * s, k0: 0.9, k1: -0.9 - s, w: 0.020, t0: 0.55, t1: 0.95 })
+    }
+}
+
+/// The tribal moth: heavy flames swept off two open eyes.
+priv fn mask(mut g: Gen) {
+    let c = P { x: g.r.range(0.34, 0.42), y: g.r.range(-0.10, 0.0) }
+    let rx = g.r.range(0.17, 0.23)
+    let ry = g.r.range(0.13, 0.20)
+    let _ = g.hug(c, rx, ry, 2.5, 4.1, 0.75, 0.062, 0.1, 0.4)
+    let _ = g.hug(c, rx, ry, -0.6, 3.5, 0.60, 0.056, 0.15, 0.45)
+    // The bridge that meets its mirror on the axis.
+    let low = P { x: 0.0, y: c.y + ry * 1.55 }
+    let _ = g.bow(P { x: -0.02, y: low.y }, P { x: c.x - rx * 0.2, y: c.y + ry * 0.95 }, 0.16, 0.12, 0.040, 0.0, 0.2)
+    // Sweeping blades, from the brow round to the cheek.
+    let n = 5 + (g.cfg.growth * 4.0).to_u64()
+    for i in 0..n {
+        let u = i.to_f32() / (n - 1).to_f32()
+        let a = lerp(-1.75, 1.75, u) + g.r.jit(0.08 + 0.2 * g.cfg.chaos)
+        let (s, k) = std.f32.sin_cos(a)
+        let from = P { x: c.x + k * rx * 0.98, y: c.y + s * ry * 0.98 }
+        let hook: f32 = if u < 0.70 { -1.0 } else { 1.0 }
+        let peak = std.f32.exp(0.0 - (u - 0.38) * (u - 0.38) * 9.0)
+        let long = lerp(0.36, 0.92, peak) * g.r.range(0.85, 1.12)
+        let b = g.sweep(Sweep {
+            from, head: a * 0.55 + g.r.range(0.05, 0.4) * (0.0 - hook) * 0.5, len: long
+            k0: 0.0 - hook * g.r.range(0.2, 0.9), k1: hook * g.r.range(2.4, 4.4), w: lerp(0.040, 0.066, peak), t0: 0.25 + 0.2 * u, t1: 0.65 + 0.2 * u
+        })
+        g.dress(b, 0.10, 0.68, 1 + (g.cfg.growth * 2.4).to_u64(), if hook < 0.0 { .Right } else { .Left }, 0.32)
+        if g.r.chance(0.6) { g.dress(b, 0.25, 0.6, 1, if hook < 0.0 { .Left } else { .Right }, 0.22) }
+    }
+    // Inner flames under the brow and the drop between the eyes.
+    let _ = g.sweep(Sweep { from: P { x: c.x - rx * 0.9, y: c.y - ry * 0.3 }, head: -2.0, len: 0.42, k0: 1.0, k1: -2.6, w: 0.034, t0: 0.3, t1: 0.7 })
+    let d = g.sweep(Sweep { from: P { x: 0.03, y: low.y }, head: 1.15, len: g.r.range(0.42, 0.62), k0: 0.8, k1: -1.7, w: 0.040, t0: 0.4, t1: 0.8 })
+    g.dress(d, 0.1, 0.6, 1 + (g.cfg.growth * 2.0).to_u64(), .Both, 0.20)
+}
+
+/// A heart of barbed crescents.
+priv fn heart(mut g: Gen) {
+    // Half the outline, from the notch round to the point.
+    let base: [P; 8] = [
+        P { x: 0.0, y: -0.34 }, P { x: 0.17, y: -0.60 }, P { x: 0.44, y: -0.70 }, P { x: 0.70, y: -0.52 },
+        P { x: 0.74, y: -0.20 }, P { x: 0.55, y: 0.14 }, P { x: 0.27, y: 0.46 }, P { x: 0.0, y: 0.82 },
+    ]
+    let pts: Vec<P> = []
+    for i in 0..8u64 {
+        let j = if i == 0 || i == 7 { 0.0 } else { 0.02 + 0.05 * g.cfg.chaos }
+        pts.push(P { x: base[i].x + g.r.jit(j), y: base[i].y + g.r.jit(j) })
+    }
+    for i in 1..8u64 {
+        let a = pts[i - 1]
+        let b = pts[i]
+        let t = 0.09 * i.to_f32()
+        // Two strands that cross at every joint and leave an eye between.
+        let o = g.bow(a, b, g.r.range(0.12, 0.24), g.r.range(0.16, 0.42) * (0.5 + g.cfg.thorns), 0.026, t, t + 0.3)
+        let q = g.bow(b, a, g.r.range(0.08, 0.20), g.r.range(0.10, 0.34) * (0.5 + g.cfg.thorns), 0.019, t + 0.05, t + 0.35)
+        g.dress(o, 0.25, 0.78, 1 + (g.cfg.growth * 2.6).to_u64(), .Left, 0.23)
+        if g.r.chance(0.3 + 0.6 * g.cfg.growth) { g.dress(q, 0.3, 0.7, 1, .Left, 0.17) }
+        if i < 7 {
+            let out = std.f32.atan2(b.y + 0.05, b.x)
+            let _ = g.sweep(Sweep { from: b, head: out + g.r.jit(0.3), len: g.r.range(0.18, 0.40) * (0.5 + 0.9 * g.cfg.thorns), k0: g.r.jit(0.6), k1: g.r.jit(1.6), w: 0.026, t0: t + 0.2, t1: t + 0.45 })
+        }
+    }
+    let z = g.sweep(Sweep { from: P { x: 0.0, y: 0.76 }, head: std.f32.HALF_PI, len: 0.40, w: 0.028, t0: 0.7, t1: 1.0 })
+    g.solo(z)
+    let v = g.sweep(Sweep { from: P { x: 0.0, y: -0.38 }, head: std.f32.HALF_PI, len: 0.42, w: 0.026, t0: 0.1, t1: 0.4 })
+    g.solo(v)
+}
+
+/// Dense flames down an arm: hooks off hooks, packed until their gaps turn to cells.
+priv fn tendril(mut g: Gen) {
+    let ctl: Vec<P> = []
+    let phase = g.r.range(0.0, std.f32.TAU)
+    let amp = g.r.range(0.07, 0.15)
+    for i in 0..12u64 {
+        let y = lerp(-1.05, 1.05, i.to_f32() / 11.0)
+        ctl.push(P { x: std.f32.sin(phase + y * 4.2) * amp + g.r.jit(0.05 * g.cfg.chaos), y })
+    }
+    let main = g.through(ctl.view_of(), 0.032, .Moon, 0.0, 0.7)
+    let host = g.w.blades[main]
+    let n = 12 + (g.cfg.growth * 14.0).to_u64()
+    for i in 0..n {
+        let u = 0.07 + 0.86 * (i.to_f32() + 0.5 + g.r.jit(0.25)) / n.to_f32()
+        let (p, h) = g.w.spot(host, u)
+        let s: f32 = if i % 2 == 0 { 1.0 } else { -1.0 }
+        let body = std.f32.sin(std.f32.PI * u)
+        let size = lerp(0.13, 0.27, body) * g.r.range(0.78, 1.25)
+        let flip: f32 = if g.r.chance(0.35) { std.f32.PI } else { 0.0 }
+        let side = if flip > 0.0 { 0.0 - s } else { s }
+        let t = 0.7 * u
+        let b = g.hook(p, h + flip, side, size, 0.026, t)
+        // Smaller flames off the back of each hook.
+        g.dress(b, 0.12, 0.72, 1 + (g.cfg.growth * 2.6).to_u64(), if side > 0.0 { .Left } else { .Right }, size * 0.85)
+    }
+    for e in 0..2u64 {
+        let (p, h) = g.w.spot(host, if e == 0 { 0.08 } else { 0.92 })
+        let _ = g.sweep(Sweep { from: p, head: if e == 0 { h + std.f32.PI } else { h }, len: 0.40, k0: g.r.jit(0.5), k1: g.r.jit(1.2), w: 0.024, t0: 0.5, t1: 0.9 })
+    }
+}
+
+/// One sector of a turning seal: a ring of hugged holes with horns between.
+priv fn halo(mut g: Gen) {
+    let n = (g.cfg.sym / 10).to_f32()
+    let span = std.f32.min(std.f32.TAU / n, 2.1)
+    let ring = g.r.range(0.36, 0.44)
+    let hole = std.f32.min(ring * std.f32.sin(span * 0.5) * 0.90, 0.21)
+    let spin: f32 = if g.r.chance(0.5) { 1.0 } else { -1.0 }
+    g.cell(P { x: 0.0, y: 0.0 - ring }, hole, hole * g.r.range(1.0, 1.3), g.r.range(0.0, std.f32.PI), 0.022, 0.1)
+    // The inner ring everything hangs on.
+    let inner = ring - hole * 0.95
+    let _ = g.hug(P { x: 0.0, y: 0.0 }, inner, inner, 0.0 - std.f32.HALF_PI - span * 0.7, span * 1.4, -0.35, 0.022, 0.0, 0.2)
+    // A great horn off the top of the hole, and a needle in the valley beside it.
+    let b = g.sweep(Sweep {
+        from: P { x: spin * hole * 0.55, y: 0.0 - ring - hole * 0.72 }, head: 0.0 - std.f32.HALF_PI - spin * 0.35, len: g.r.range(0.48, 0.66)
+        k0: 0.0 - spin * 0.3, k1: spin * g.r.range(1.6, 3.2), w: 0.034, t0: 0.3, t1: 0.7
+    })
+    g.dress(b, 0.08, 0.72, 2 + (g.cfg.growth * 4.0).to_u64(), .Both, 0.20)
+    let mid = span * 0.5 - std.f32.HALF_PI
+    let (s, k) = std.f32.sin_cos(mid)
+    let c = g.sweep(Sweep { from: P { x: k * ring * 0.86, y: s * ring * 0.86 }, head: mid, len: g.r.range(0.34, 0.5), w: 0.030, t0: 0.35, t1: 0.75 })
+    g.dress(c, 0.10, 0.5, 2 * (1 + (g.cfg.growth * 1.5).to_u64()), .Both, 0.17)
+    let _ = g.sweep(Sweep { from: P { x: k * inner, y: s * inner }, head: mid + std.f32.PI, len: inner * 0.7, k1: spin * 1.6, w: 0.018, t0: 0.2, t1: 0.5 })
+}

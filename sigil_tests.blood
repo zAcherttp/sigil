@@ -1,0 +1,369 @@
+namespace sigil
+
+priv fn same(a: Work, b: Work) -> bool {
+    if a.pts.len() != b.pts.len() || a.blades.len() != b.blades.len() { return false }
+    for i in 0..a.pts.len() { if a.pts[i] != b.pts[i] { return false } }
+    true
+}
+
+test "one seed always cuts the same sigil, another cuts a different one" {
+    for f in FORMS {
+        if f is .Blank { continue }
+        let cfg = Cfg { form: f, seed: 11, sym: home_sym(f) }
+        let a = build(cfg, [], [])
+        assert a.work.blades.len() > 5
+        assert same(a.work, build(cfg, [], []).work)
+        assert !same(a.work, build(Cfg { seed: 12, ..cfg }, [], []).work)
+    }
+}
+
+/// How many loops of `b` run round the outside; the rest are holes, which wind the other way.
+priv fn outlines(b: Flesh) -> u64 {
+    let outer: u64 = 0
+    let inner: u64 = 0
+    let widest: f32 = 0.0
+    let sign: f32 = 1.0
+    let areas: Vec<f32> = []
+    for q in 0..b.loops.len() {
+        let end = if q + 1 < b.loops.len() { b.loops[q + 1] } else { b.edges.len() }
+        let area: f32 = 0.0
+        for i in b.loops[q]..end { let e = b.edges[i]; area += e.a.x * e.b.y - e.b.x * e.a.y }
+        areas.push(area)
+        if std.f32.abs(area) > widest { widest = std.f32.abs(area); sign = if area > 0.0 { 1.0 } else { -1.0 } }
+    }
+    for x in areas { if x * sign > 0.0 { outer += 1 } else { inner += 1 } }
+    let _ = inner
+    outer
+}
+
+test "every form is one body with one outline, at every setting" (seed: u64) {
+    for f in FORMS {
+        if f is .Blank { continue }
+        for edge in [0.0f32, 0.5f32, 1.0f32] {
+            let cfg = Cfg { form: f, seed, detail: seed, growth: edge, thorns: edge, curl: edge, weight: edge, flow: edge, chaos: edge, sym: home_sym(f) }
+            let d = build(cfg, [], [])
+            for p in d.work.pts { assert std.f32.abs(p.x) <= 1.001 && std.f32.abs(p.y) <= 1.001 }
+            let b = fuse(d, cfg.flow, 200.0)
+            assert b.parts == 1
+            assert outlines(b) == 1
+        }
+    }
+}
+
+priv fn drawn_line(tool: Tool, grower: Grower) -> Mark {
+    let m = Mark { tool, grower, size: 1.0, pts: [] }
+    for i in 0..20u64 { let u = i.to_f32() / 19.0; m.pts.push(P { x: 0.25 + 0.3 * std.f32.sin(u * 4.0), y: lerp(-0.8, 0.7, u) }) }
+    move m
+}
+
+priv fn grows_whole(q: Grower) -> bool { grows_at(q, 1.0) && grows_at(q, 0.3) && grows_at(q, 0.05) }
+priv fn grows_at(q: Grower, size: f32) -> bool {
+    for sym in [10u64, 11u64, 12u64, 30u64, 51u64, 60u64] {
+        let d = build(Cfg { form: .Blank, sym }, [], [Mark { size, ..drawn_line(.Spine, q) }])
+        let b = fuse(d, 0.5, if size < 1.0 { 420.0 } else { 150.0 })
+        if d.work.blades.len() <= 8 * copies(sym) || b.parts != 1 || outlines(b) != 1 { return false }
+    }
+    true
+}
+
+test "drawn links are one body under every mirror and turn" { assert grows_whole(.Links) }
+test "drawn horns are one body under every mirror and turn" { assert grows_whole(.Horns) }
+test "drawn flames are one body under every mirror and turn" { assert grows_whole(.Flames) }
+test "drawn ribs are one body under every mirror and turn" { assert grows_whole(.Ribs) }
+test "drawn wire is one body under every mirror and turn" { assert grows_whole(.Wire) }
+
+test "copies land where the mirrors say" {
+    let p = P { x: 0.3, y: 0.2 }
+    assert copies(10) == 1 && copies(11) == 2 && copies(12) == 4 && copies(60) == 6 && copies(31) == 6
+    assert turned(p, 1, 11) == P { x: -0.3, y: 0.2 }
+    assert turned(p, 2, 12) == P { x: 0.3, y: -0.2 }
+    assert turned(p, 3, 12) == P { x: -0.3, y: -0.2 }
+}
+
+test "a longer line only changes what is near its tip" {
+    let long = drawn_line(.Spine, .Horns)
+    let short = long.duplicate()
+    short.pts.truncate(17)
+    let a = build(Cfg { form: .Blank, sym: 10 }, [], [move long])
+    let b = build(Cfg { form: .Blank, sym: 10 }, [], [move short])
+    let same: u64 = 0
+    for x in b.bounds { for y in a.bounds { if x.hash == y.hash { same += 1; break } } }
+    assert same * 2 > b.bounds.len()
+}
+
+test "a cut opens a gap and a pull moves the flesh" {
+    let cfg = Cfg { form: .Heart, sym: 11 }
+    let whole = fuse(build(cfg, [], []), 0.5, 200.0)
+    let slash = Mark { tool: .Cut, grower: .Links, size: 1.6, pts: [P { x: 0.05, y: 0.30 }, P { x: 0.9, y: 0.30 }] }
+    let cut = fuse(build(cfg, [], [move slash]), 0.5, 200.0)
+    assert outlines(cut) > outlines(whole)
+    let tug = Mark { tool: .Pull, grower: .Links, size: 1.15, pts: [P { x: 0.0, y: 0.8 }, P { x: 0.0, y: 1.1 }] }
+    let low: f32 = 0.0
+    for p in build(cfg, [], [move tug]).work.pts { low = std.num.max<f32>(low, p.y) }
+    assert low > 1.1
+}
+
+priv fn board_for(d: Design, line: Line) -> Board needs { std.tasks.Tasks } {
+    let b = Board {}
+    b.aim(View { x: 300.0, y: 300.0, k: 260.0, w: 600.0, h: 600.0, z: 2 })
+    b.update(d, 0.5, d.bounds.len(), Look { line, pal: Skin.Paper.palette() }, .All, Fire {})
+    move b
+}
+
+test "a burn eats the whole body and then goes out" {
+    provide { std.tasks.PoolTasks } {
+        let b = board_for(build(Cfg { form: .Mask, sym: 11 }, [], []), .Liquid)
+        let f = Fire.light(b.fuel())
+        assert f.fuel.len() > 1000
+        let most: u64 = 0
+        for _ in 0..(BURN_TIME * 0.5 * 60.0).to_u64() { f.step(FRAME); most = std.num.max<u64>(most, f.motes.len()) }
+        assert most > 300 && most <= MOST
+        for m in f.motes { assert std.f32.is_finite(m.x) && std.f32.is_finite(m.y) }
+        for _ in 0..(BURN_TIME * 60.0 + 180.0).to_u64() { f.step(FRAME) }
+        assert f.eaten == f.fuel.len() && f.motes.is_empty()
+    }
+}
+
+test "drawing a piece at a time paints exactly what painting it whole does" {
+    provide { std.tasks.PoolTasks } {
+        for line in LINES {
+            let r = Rig.open()
+            r.s.line = line
+            r.s.cfg.sym = 11
+            let vp = ui.Size { w: 1180.0, h: 850.0 }
+            r.s.frame(0.0)
+            r.s.picture(vp, 2)
+            for stroke in 0..3u64 {
+                r.s.tool = if stroke == 2 { .Pull } else { .Spine }
+                r.send(.Down { x: 400.0, y: 200.0 })
+                for i in 0..20u64 {
+                    r.send(.Move { x: 400.0 + i.to_f32() * 9.0, y: 200.0 + i.to_f32() * (6.0 + stroke.to_f32() * 9.0) })
+                    r.s.frame(0.0)
+                    r.s.picture(vp, 2)
+                    assert r.s.board.painted < r.s.board.tiles.len()
+                }
+                r.send(.Up { x: 580.0, y: 400.0 })
+                r.s.frame(0.0)
+                r.s.picture(vp, 2)
+            }
+            r.s.repaint = true
+            r.s.picture(vp, 2)
+            let whole = Board {}
+            whole.aim(r.s.board.view)
+            whole.update(r.s.art, r.s.cfg.flow, r.s.art.bounds.len(), Look { line, pal: r.s.skin.palette(), clock: r.s.clock }, .All, Fire {})
+            for i in 0..whole.tiles.len() { assert whole.tiles[i].px == r.s.board.tiles[i].px }
+        }
+    }
+}
+
+test "a still picture costs nothing" {
+    provide { std.tasks.PoolTasks } {
+        let r = Rig.open()
+        let vp = ui.Size { w: 1180.0, h: 850.0 }
+        r.s.picture(vp, 2)
+        assert r.s.board.painted > 0
+        assert !r.s.moving()
+        r.s.picture(vp, 2)
+        assert r.s.board.painted == 0 && r.s.board.poured == 0
+    }
+}
+
+test "the strike drops vowels and repeats" {
+    let kept = survivors(strike("Nothing can hold me"))
+    assert kept == [13, 19, 7, 6, 2, 11, 3, 12]
+}
+
+test "a wish of vowels still leaves a line" {
+    assert survivors(strike("aeio a")) == [0, 4, 8, 14]
+    let g = strike("a")
+    assert !build(word_cfg(g), g, []).work.blades.is_empty()
+}
+
+test "case and spacing do not change an intention" {
+    assert word_seed(strike("Be Free")) == word_seed(strike("befree!"))
+}
+
+test "svg is one closed path in the chosen ink" {
+    let s = to_svg(build(Cfg { form: .Mask, sym: 11 }, [], []), 0.5, .Solid, .Paper)
+    assert s.starts_with("<svg ") && s.ends_with("</svg>\n")
+    assert s.split("<path").len() == 2
+    assert s.contains("Z\"/>") && s.contains("#0e0e11") && !s.contains("nan")
+}
+
+priv struct Rig { s: State, w: ui.Scene<Msg> }
+
+priv fn Rig.open() -> Rig {
+    let s = State.open(Cfg { seed: 7 })
+    s.grown = 1.0
+    let r = Rig { s: move s, w: ui.Scene.open<Msg>(256, 1180.0, 850.0) }
+    r.show()
+    move r
+}
+
+priv fn Rig.show(mut r: Rig) {
+    let sh = ui.FakeShell {}
+    r.w.invalidate()
+    let _ = r.w.step_with(r.s, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn Rig.send(mut r: Rig, e: ui.Input) {
+    r.w.input_with(mut r.s, e, draw, on)
+    r.show()
+}
+
+priv fn Rig.wait(mut r: Rig, secs: f32) {
+    for _ in 0..(secs * 60.0).to_u64() { let _ = on(mut r.s, .Tick, ui.Cmds.new<Msg>()) }
+    r.show()
+}
+
+priv fn Rig.drag(mut r: Rig) {
+    r.send(.Down { x: 500.0, y: 200.0 })
+    for i in 0..12u64 { r.send(.Move { x: 500.0 + i.to_f32() * 14.0, y: 200.0 + i.to_f32() * 20.0 }) }
+}
+
+test "a spine grows live under the hand, and undo takes it back" {
+    let r = Rig.open()
+    let before = r.s.art.bounds.len()
+    r.drag()
+    assert r.s.pen.len() > 8 && r.s.marks.is_empty()
+    // However many moves came in, the art is worked on once per frame.
+    assert r.s.fresh && r.s.art.bounds.len() == before
+    r.s.frame(FRAME)
+    assert !r.s.fresh && r.s.art.bounds.len() > before
+    r.send(.Up { x: 660.0, y: 430.0 })
+    assert r.s.marks.len() == 1 && r.s.pen.is_empty() && r.s.art.bounds.len() > before
+    let pose = stage_pose(1180.0 - PANEL_W, 850.0 - BAR_H)
+    let first = r.s.marks[0].pts[0]
+    assert std.f32.abs(first.x * pose.k + pose.x - 500.0) < 1.0
+    assert std.f32.abs(first.y * pose.k + pose.y - 200.0) < 1.0
+    r.send(.Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+    assert r.s.marks.is_empty() && r.s.art.bounds.len() == before
+}
+
+test "erase rubs out the mark under the hand, or under its reflection" {
+    let r = Rig.open()
+    let _ = on(mut r.s, .PickMirror(1), ui.Cmds.new<Msg>())
+    r.drag()
+    r.send(.Up { x: 660.0, y: 430.0 })
+    let _ = on(mut r.s, .PickTool(5), ui.Cmds.new<Msg>())
+    let p = r.s.marks[0].pts[3]
+    let _ = on(mut r.s, .PenDown(P { x: 0.0 - p.x, y: p.y }), ui.Cmds.new<Msg>())
+    assert r.s.marks.is_empty()
+}
+
+test "picking a form and saving writes an svg" {
+    provide { std.sys.MemFs } {
+        let r = Rig.open()
+        r.s.save()
+        assert r.s.note.starts_with("Saved ")
+        assert std.sys.Fs.read_text(std.path.join("exports", r.s.file_name()))?.starts_with("<svg ")
+        r.send(.Activate { id: ui.key("root").child("panel").child("forms").index(1).child("Halo") })
+        assert r.s.cfg.form is .Halo && r.s.cfg.sym == 60
+    }
+}
+
+test "the ritual runs to the charge, and keeping it brings it to the forge" {
+    provide { std.sys.MemFs } {
+        let r = Rig.open()
+        let _ = on(mut r.s, .Rite, ui.Cmds.new<Msg>())
+        let _ = on(mut r.s, .Begin, ui.Cmds.new<Msg>())
+        assert r.s.rite.phase is .Ask
+        let _ = on(mut r.s, .Word("be free"), ui.Cmds.new<Msg>())
+        let _ = on(mut r.s, .Begin, ui.Cmds.new<Msg>())
+        for p in [Phase.Strike, Phase.Trace, Phase.Rise] {
+            assert r.s.rite.phase == p
+            r.wait(p.lasts() + 0.05)
+        }
+        assert r.s.rite.phase is .Charged
+        r.send(.Activate { id: ui.key("root").child("choose").child("two").child("keep") })
+        assert r.s.rite.phase is .Off
+        assert r.s.word.len() == 6 && !r.s.art.work.blades.is_empty()
+    }
+}
+
+test "burning forgets the words" {
+    provide { std.sys.MemFs } {
+        let r = Rig.open()
+        r.s.rite = Ritual { phase: .Ask, word: "let go" }
+        let _ = on(mut r.s, .Begin, ui.Cmds.new<Msg>())
+        r.s.rite.go(.Charged)
+        let _ = on(mut r.s, .Burn, ui.Cmds.new<Msg>())
+        r.wait(BURN_TIME + 2.8)
+        assert r.s.rite.phase is .Ask && r.s.rite.done
+        assert r.s.rite.word.is_empty() && r.s.rite.glyphs.is_empty()
+    }
+}
+
+test "dragging a slider rebuilds once a frame and undoes in one step" {
+    let r = Rig.open()
+    for i in 0..9u64 { let _ = on(mut r.s, .Slide { which: 0, to: 0.1 * i.to_f32() }, ui.Cmds.new<Msg>()) }
+    assert r.s.fresh && r.s.past.len() == 1
+    r.s.frame(FRAME)
+    assert !r.s.fresh
+}
+
+/// Two rods side by side, `apart` between their edges, joined by a thread `fine` wide.
+priv fn rods(apart: f32, fine: f32) -> Design {
+    let w = Work {}
+    let r: f32 = 0.05
+    for x in [0.0 - r - apart * 0.5, r + apart * 0.5] {
+        let at = w.pts.len()
+        w.pts.push(P { x, y: -0.9 })
+        w.pts.push(P { x, y: 0.9 })
+        w.blades.push(Blade { at, n: 2, w: r, w1: r, prof: .Limb, t0: 0.0, t1: 1.0, solo: true })
+    }
+    let at = w.pts.len()
+    w.pts.push(P { x: 0.0 - apart * 0.5 - r, y: 0.0 })
+    w.pts.push(P { x: apart * 0.5 + r, y: 0.0 })
+    w.blades.push(Blade { at, n: 2, w: fine * 0.5, w1: fine * 0.5, prof: .Limb, t0: 0.0, t1: 1.0, solo: true })
+    let d = Design { work: move w }
+    d.seal()
+    move d
+}
+
+test "the check finds a thread too thin and a gap too tight, and leaves sound work alone" {
+    // 1.9 units tall at 190 mm: one unit is 100 mm.
+    let fit = Fit { tall: 190.0, line: 2.0, gap: 4.0 }
+    let sound = inspect(rods(0.30, 0.05), 0.0, fit)
+    assert sound.flaws.is_empty()
+    let thread = inspect(rods(0.30, 0.012), 0.0, fit)
+    assert thread.count(false) == 1 && thread.count(true) == 0
+    assert std.f32.abs(thread.flaws[0].p.y) < 0.02
+    let tight = inspect(rods(0.025, 0.05), 0.0, fit)
+    assert tight.count(true) >= 1 && tight.count(false) == 0
+    // The same art bigger on the body holds.
+    assert inspect(rods(0.30, 0.012), 0.0, Fit { tall: 380.0, ..fit }).flaws.is_empty()
+}
+
+test "one fix leaves every form sound, whole and close to what it was" {
+    for form in FORMS {
+        if form is .Blank { continue }
+        for tall in [60.0f32, 150.0f32] {
+            let cfg = Cfg { form, seed: 7, detail: 7, sym: home_sym(form) }
+            let d = build(cfg, [], [])
+            let fit = Fit { tall }
+            let was = inspect(d, cfg.flow, fit).flaws.len()
+            let left = d.mend(cfg.flow, fit)
+            assert left.flaws.len() * 8 <= was + 4
+            assert fuse(d, cfg.flow, 300.0).parts == 1
+        }
+    }
+}
+
+test "typing a number sets it and leaves the tools alone; half a number waits" {
+    let r = Rig.open()
+    let box = ui.key("root").child("left").child("bar").child("Size").child("value")
+    r.send(.Focus { id: box })
+    r.send(.Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+    r.send(.Commit { text: "12" })
+    assert r.s.typed == "12" && std.f32.abs(r.s.size - 0.12) < 0.0001
+    r.send(.Key { key: .Char { ch: '3' } })
+    r.send(.Key { key: .Enter })
+    assert r.s.typing is .None && r.s.tool is .Spine
+    let _ = on(mut r.s, .Type { which: .Pen, text: "0" }, ui.Cmds.new<Msg>())
+    assert std.f32.abs(r.s.size - 1.23) < 0.0001
+    let _ = on(mut r.s, .Step { which: .Pen, up: false }, ui.Cmds.new<Msg>())
+    assert std.f32.abs(r.s.size - 1.10) < 0.0001
+    let _ = on(mut r.s, .Step { which: .Tall, up: true }, ui.Cmds.new<Msg>())
+    assert std.f32.abs(r.s.fit.tall - 160.0) < 0.01
+}

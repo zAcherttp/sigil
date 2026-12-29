@@ -1,0 +1,12 @@
+Package {
+    name: "sigil"
+    entry: "sigil.main"
+    toolchain: "0.0.26"
+    // Only to ask macOS for the priority a drawing app is meant to have; see `Pace`.
+    ffi: Ffi { symbols: ["pthread_set_qos_class_self_np"] }
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "motion", source: .Blood }
+    ]
+}

@@ -1,0 +1,416 @@
+/// Fuses blades into one body. Every blade is poured into a distance field, neighbours melt together
+/// with webbed joints, and the body is read back as one smooth contour (with holes) and its fill.
+namespace sigil
+
+/// A curved piece of the contour, in sigil space. `t` is when it grows; `down` is how far the edge
+/// faces the foot of the page (-1..1), which gives the drawn line its weight.
+@derive(Copy)
+pub struct Edge { a: P, c: P, b: P, t: f32, down: f32 }
+
+/// A short horizontal piece of the inside. `lean` is how far its
+/// surface tips toward the foot of the page (-1..1): what a reflection depends on.
+@derive(Copy)
+pub struct Span { y: f32, x0: f32, x1: f32, t: f32, lean: f32 }
+
+pub struct Flesh {
+    /// Height of one fill row, in sigil units.
+    row: f32 = 0.01
+    edges: Vec<Edge> = []
+    /// Where each closed loop of `edges` starts.
+    loops: Vec<u64> = []
+    spans: Vec<Span> = []
+    /// How many separate bodies the blades made before stray crumbs were dropped.
+    parts: u64 = 0
+}
+
+pub struct Field { nx: u64, ny: u64, x: f32, y: f32, h: f32, d: Vec<f32>, t: Vec<f32> }
+
+const FAR: f32 = 9.0
+
+/// How strongly `flow` webs a joint, in sigil units.
+priv fn web(flow: f32) -> f32 { 0.006 + 0.052 * flow * flow + 0.010 * flow }
+
+/// Pours the whole design into one field at `res` cells per sigil unit.
+pub fn pour_all(d: Design, flow: f32, res: f32) -> Field {
+    let w = d.work
+    let lo = w.pts[0]
+    let hi = w.pts[0]
+    for p in w.pts {
+        lo = P { x: std.f32.min(lo.x, p.x), y: std.f32.min(lo.y, p.y) }
+        hi = P { x: std.f32.max(hi.x, p.x), y: std.f32.max(hi.y, p.y) }
+    }
+    let pad: f32 = 0.12
+    let nx = ((hi.x - lo.x + 2.0 * pad) * res).to_u64() + 2
+    let ny = ((hi.y - lo.y + 2.0 * pad) * res).to_u64() + 2
+    let f = Field { nx, ny, x: lo.x - pad, y: lo.y - pad, h: 1.0 / res, d: Vec.filled<f32>(nx * ny, FAR), t: Vec.filled<f32>(nx * ny, 0.0) }
+    let own = Vec.filled<f32>(nx * ny, FAR)
+    let when = Vec.filled<f32>(nx * ny, 0.0)
+    let q: u64 = 0
+    while q < w.blades.len() {
+        let e = q + 1
+        while w.blades[q].group != 0 && e < w.blades.len() && w.blades[e].group == w.blades[q].group { e += 1 }
+        f.pour(w, q, e, web(flow), mut own, mut when)
+        q = e
+    }
+    f.tie(mut own, mut when)
+    if !d.cuts.blades.is_empty() {
+        let gap = Field { nx, ny, x: f.x, y: f.y, h: f.h, d: Vec.filled<f32>(nx * ny, FAR), t: Vec.filled<f32>(nx * ny, 0.0) }
+        for c in 0..d.cuts.blades.len() { gap.pour(d.cuts, c, c + 1, 0.006, mut own, mut when) }
+        for c in 0..nx * ny { f.d[c] = std.f32.max(f.d[c], 0.0 - gap.d[c]) }
+    }
+    move f
+}
+
+/// Pours `d` at `res` cells per sigil unit. Without cuts the result is always a single body.
+pub fn fuse(d: Design, flow: f32, res: f32) -> Flesh {
+    let out = Flesh { row: 1.0 / res }
+    if d.work.pts.is_empty() { return move out }
+    let f = pour_all(d, flow, res)
+    let ny = f.ny
+    out.parts = f.keep_largest(d.cuts.blades.is_empty())
+    f.flow()
+    let rows: Vec<Vec<f32>> = []
+    for _ in 0..ny { rows.push([]) }
+    f.trace(mut out, mut rows)
+    f.fill(mut out, mut rows, f.relief())
+    move out
+}
+
+/// Measures blades `from` to `to` as one line, then melts it into the field.
+priv fn Field.pour(mut f: Field, w: Work, from: u64, to: u64, k_max: f32, mut own: Vec<f32>, mut when: Vec<f32>) {
+    let fat: f32 = 0.0
+    for q in from..to { fat = std.f32.max(fat, w.blades[q].w) }
+    // A hair joins with a small web and a heavy horn with a wide one.
+    let k = soften(w.blades[from].group, std.num.clamp<f32>(fat * 2.2, 0.001, k_max))
+    // Coarse pours (the form tiles) need fatter hairs to hold together.
+    let floor = f.h * (if f.h > 0.006 { 0.75 } else { 0.42 })
+    let hit: Vec<u64> = []
+    for z in from..to {
+    let b = w.blades[z]
+    if b.n < 2 { continue }
+    for i in 0..b.n - 1 {
+        let p = w.pts[b.at + i]
+        let q = w.pts[b.at + i + 1]
+        let u0 = i.to_f32() / (b.n - 1).to_f32()
+        let u1 = (i + 1).to_f32() / (b.n - 1).to_f32()
+        let r0 = std.f32.max(b.radius(u0), floor)
+        let r1 = std.f32.max(b.radius(u1), floor)
+        let reach = std.f32.max(r0, r1) + k + f.h
+        // A cut can run off the edge of the field.
+        if std.f32.max(p.x, q.x) + reach < f.x || std.f32.max(p.y, q.y) + reach < f.y { continue }
+        let i0 = std.f32.max((std.f32.min(p.x, q.x) - reach - f.x) / f.h, 0.0).to_u64()
+        let i1 = std.num.min<u64>(((std.f32.max(p.x, q.x) + reach - f.x) / f.h).to_u64() + 1, f.nx - 1)
+        let j0 = std.f32.max((std.f32.min(p.y, q.y) - reach - f.y) / f.h, 0.0).to_u64()
+        let j1 = std.num.min<u64>(((std.f32.max(p.y, q.y) + reach - f.y) / f.h).to_u64() + 1, f.ny - 1)
+        let vx = q.x - p.x
+        let vy = q.y - p.y
+        let vv = std.f32.max(vx * vx + vy * vy, 0.0000001)
+        for j in j0..j1 + 1 {
+            let y = f.y + j.to_f32() * f.h - p.y
+            for x_ix in i0..i1 + 1 {
+                let x = f.x + x_ix.to_f32() * f.h - p.x
+                let s = std.num.clamp<f32>((x * vx + y * vy) / vv, 0.0, 1.0)
+                let dx = x - vx * s
+                let dy = y - vy * s
+                let d = std.f32.sqrt(dx * dx + dy * dy) - (r0 + (r1 - r0) * s)
+                let c = j * f.nx + x_ix
+                if d < own[c] {
+                    if own[c] >= FAR { hit.push(c) }
+                    own[c] = d
+                    when[c] = b.t0 + (b.t1 - b.t0) * (u0 + (u1 - u0) * s)
+                }
+            }
+        }
+    }
+    }
+    for c in hit {
+        let a = f.d[c]
+        let d = own[c]
+        let gap = std.f32.abs(a - d)
+        let m = std.f32.max(k - gap, 0.0) / k
+        if d < a { f.t[c] = if a < 0.0 { std.f32.min(f.t[c], when[c]) } else { when[c] } }
+        f.d[c] = std.f32.min(a, d) - m * m * k * 0.25
+        own[c] = FAR
+    }
+}
+
+/// Labels the regions where the field is inside (`solid`) or outside. Returns each cell's label
+/// (0 for the other side) and each label's size.
+priv fn Field.regions(f: Field, solid: bool) -> (Vec<u32>, Vec<u64>) {
+    let n = f.d.len()
+    let mark = Vec.filled<u32>(n, 0u32)
+    let sizes: Vec<u64> = [0]
+    let todo: Vec<u64> = []
+    for s in 0..n {
+        if (f.d[s] < 0.0) != solid || mark[s] != 0u32 { continue }
+        let id = sizes.len()
+        let size: u64 = 0
+        mark[s] = id.to_u32()
+        todo.push(s)
+        while !todo.is_empty() {
+            let c = todo[todo.len() - 1]
+            todo.truncate(todo.len() - 1)
+            size += 1
+            let x = c % f.nx
+            for q in 0..4u64 {
+                if (q == 0 && x == 0) || (q == 1 && x + 1 == f.nx) || (q == 2 && c < f.nx) || (q == 3 && c + f.nx >= n) { continue }
+                let o = match q { 0 => c - 1, 1 => c + 1, 2 => c - f.nx, _ => c + f.nx }
+                if (f.d[o] < 0.0) == solid && mark[o] == 0u32 { mark[o] = id.to_u32(); todo.push(o) }
+            }
+        }
+        sizes.push(size)
+    }
+    (move mark, move sizes)
+}
+
+/// Ties any body that still floats loose to the largest one with a tendon poured straight between
+/// their nearest edges, so what comes out is always one piece.
+priv fn Field.tie(mut f: Field, mut own: Vec<f32>, mut when: Vec<f32>) {
+    let (mark, sizes) = f.regions(true)
+    if sizes.len() < 3 { return }
+    let best: u64 = 0
+    for i in 1..sizes.len() { if sizes[i] > sizes[best] { best = i } }
+    let rims: Vec<Vec<u64>> = []
+    for _ in 0..sizes.len() { rims.push([]) }
+    for c in 0..mark.len() {
+        let id = mark[c].to_u64()
+        if id == 0 || (f.d[c - 1] < 0.0 && f.d[c + 1] < 0.0 && f.d[c - f.nx] < 0.0 && f.d[c + f.nx] < 0.0) { continue }
+        rims[id].push(c)
+    }
+    for i in 1..sizes.len() {
+        if i == best || sizes[i] <= 40 { continue }
+        let near: f32 = 1000000.0
+        let from: u64 = rims[i][0]
+        let to: u64 = rims[best][0]
+        let skip = rims[i].len() / 60 + 1
+        for a in 0..rims[i].len() {
+            if a % skip != 0 { continue }
+            let p = rims[i][a]
+            for q in rims[best] {
+                let x = (p % f.nx).to_f32() - (q % f.nx).to_f32()
+                let y = (p / f.nx).to_f32() - (q / f.nx).to_f32()
+                if x * x + y * y < near { near = x * x + y * y; from = p; to = q }
+            }
+        }
+        let w = Work { pts: [f.spot(from), f.spot(to)], blades: [Blade { at: 0, n: 2, w: 0.012, prof: .Rope, t0: f.t[from], t1: f.t[to], solo: true }] }
+        f.pour(w, 0, 1, 0.02, mut own, mut when)
+    }
+}
+
+/// Where node `c` is.
+pub fn Field.spot(f: Field, c: u64) -> P { P { x: f.x + (c % f.nx).to_f32() * f.h, y: f.y + (c / f.nx).to_f32() * f.h } }
+
+/// Keeps the largest body (or, unless `one`, every body big enough to tattoo), closes pinholes too small to tattoo, and returns how many bodies there
+/// were (crumbs of a few cells are not counted).
+pub fn Field.keep_largest(mut f: Field, one: bool) -> u64 {
+    let (mark, sizes) = f.regions(true)
+    let best: u64 = 0
+    let parts: u64 = 0
+    for i in 1..sizes.len() {
+        if sizes[i] > sizes[best] { best = i }
+        if sizes[i] > 40 { parts += 1 }
+    }
+    if sizes.len() > 2 {
+        for c in 0..mark.len() { if mark[c] != 0u32 && mark[c].to_u64() != best && (one || sizes[mark[c].to_u64()] < 60) { f.d[c] = 0.5 * f.h } }
+    }
+    let least = (0.0011 / (f.h * f.h)).to_u64()
+    let (gaps, wide) = f.regions(false)
+    for c in 0..gaps.len() { if gaps[c] != 0u32 && wide[gaps[c].to_u64()] < least { f.d[c] = -0.5 * f.h } }
+    parts
+}
+
+/// Retimes the body so ink runs through it from where it starts, along the flesh, to every tip.
+/// Cells that were already there (`t` below zero) are where a new mark's ink comes from.
+priv fn Field.flow(mut f: Field) {
+    let first: f32 = FAR
+    for c in 0..f.d.len() { if f.d[c] < 0.0 { first = std.f32.min(first, f.t[c]) } }
+    let steps = Vec.filled<u32>(f.d.len(), 4294967295u32)
+    let queue: Vec<u64> = []
+    for c in 0..f.d.len() {
+        if f.d[c] < 0.0 && f.t[c] <= first + 0.012 { steps[c] = 0u32; queue.push(c) }
+    }
+    let at: u64 = 0
+    while at < queue.len() {
+        let c = queue[at]
+        at += 1
+        for o in [c - 1, c + 1, c - f.nx, c + f.nx, c - f.nx - 1, c + f.nx + 1, c - f.nx + 1, c + f.nx - 1] {
+            if f.d[o] < 0.0 && steps[o] == 4294967295u32 { steps[o] = steps[c] + 1u32; queue.push(o) }
+        }
+    }
+    let far = if queue.is_empty() { 1.0 } else { std.f32.max(steps[queue[queue.len() - 1]].to_f32(), 1.0) }
+    for c in queue { f.t[c] = if steps[c] == 0u32 && first < 0.0 { -1.0 } else { steps[c].to_f32() / far } }
+}
+
+/// The time of the flesh at or beside node `c`.
+priv fn Field.time(f: Field, c: u64) -> f32 {
+    for o in [c, c - 1, c + 1, c - f.nx, c + f.nx, c - f.nx - 1, c + f.nx + 1, c - f.nx + 1, c + f.nx - 1] {
+        if f.d[o] < 0.0 { return f.t[o] }
+    }
+    1.0
+}
+
+/// The node nearest `p`, kept off the border.
+priv fn Field.node(f: Field, p: P) -> u64 {
+    let i = std.num.clamp<f32>((p.x - f.x) / f.h + 0.5, 1.0, (f.nx - 2).to_f32()).to_u64()
+    let j = std.num.clamp<f32>((p.y - f.y) / f.h + 0.5, 1.0, (f.ny - 2).to_f32()).to_u64()
+    j * f.nx + i
+}
+
+/// The crossing on grid edge `e` (even: to the right, odd: downward).
+priv fn Field.cross(f: Field, e: u64) -> P {
+    let c = e / 2
+    let q = if e % 2 == 0 { c + 1 } else { c + f.nx }
+    let a = f.d[c]
+    let s = ui.clamp01(a / (a - f.d[q]))
+    let x = f.x + (c % f.nx).to_f32() * f.h
+    let y = f.y + (c / f.nx).to_f32() * f.h
+    if e % 2 == 0 { P { x: x + s * f.h, y } } else { P { x, y: y + s * f.h } }
+}
+
+/// Walks the zero line into closed, smoothed loops.
+priv fn Field.trace(f: Field, mut out: Flesh, mut rows: Vec<Vec<f32>>) {
+    let none: u32 = 4294967295u32
+    let next = Vec.filled<u32>(f.d.len() * 2, none)
+    let starts: Vec<u64> = []
+    for j in 0..f.ny - 1 {
+        for i in 0..f.nx - 1 {
+            let c = j * f.nx + i
+            let a = f.d[c] < 0.0
+            let b = f.d[c + 1] < 0.0
+            let d = f.d[c + 1 + f.nx] < 0.0
+            let e = f.d[c + f.nx] < 0.0
+            if a == b && b == d && d == e { continue }
+            // Round the cell clockwise: where the inside ends, step back to where it began.
+            let ids: [u64; 4] = [c * 2, (c + 1) * 2 + 1, (c + f.nx) * 2, c * 2 + 1]
+            let side: [bool; 5] = [a, b, d, e, a]
+            for q in 0..4u64 {
+                if !(side[q] && !side[q + 1]) { continue }
+                for back in 1..4u64 {
+                    let r = (q + 4 - back) % 4
+                    if !side[r] && side[r + 1] {
+                        next[ids[q]] = ids[r].to_u32()
+                        starts.push(ids[q])
+                        break
+                    }
+                }
+            }
+        }
+    }
+    for s in starts {
+        if next[s] == none { continue }
+        let raw: Vec<P> = []
+        let e = s
+        while next[e] != none {
+            raw.push(f.cross(e))
+            let to = next[e].to_u64()
+            next[e] = none
+            e = to
+        }
+        if raw.len() < 10 { continue }
+        f.loop_out(raw, mut out, mut rows)
+    }
+}
+
+/// Smooths one loop, notes where it crosses each fill row, and keeps it as curves.
+priv fn Field.loop_out(f: Field, raw: Vec<P>, mut out: Flesh, mut rows: Vec<Vec<f32>>) {
+    let n = raw.len()
+    let soft = raw.clone()
+    // Enough passes to melt nubs and steps; needles only lose a hair off the tip.
+    for _ in 0..7u64 {
+        let old = soft.clone()
+        for i in 0..n {
+            let m = P.lerp(old[(i + n - 1) % n], old[(i + 1) % n], 0.5)
+            soft[i] = P.lerp(old[i], m, 0.5)
+        }
+    }
+    for i in 0..n {
+        let a = soft[i]
+        let b = soft[(i + 1) % n]
+        let ya = (a.y - f.y) / f.h
+        let yb = (b.y - f.y) / f.h
+        let lo = std.f32.floor(std.f32.min(ya, yb)).to_u64() + 1
+        let hi = std.f32.floor(std.f32.max(ya, yb)).to_u64() + 1
+        for j in lo..hi { rows[j].push(a.x + (b.x - a.x) * (j.to_f32() - ya) / (yb - ya)) }
+    }
+    // Long pieces where the line runs straight, short ones where it turns.
+    let pts: Vec<P> = [soft[0]]
+    let from: u64 = 0
+    for i in 1..n {
+        let a = soft[from]
+        let b = soft[i]
+        let c = soft[(i + 1) % n]
+        let run = P.dist(a, b)
+        let cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)
+        let bend = std.f32.abs(cross) / std.f32.max(run * P.dist(b, c), 0.0000001)
+        if run > f.h * 5.0 || (run > f.h * 1.6 && bend > 0.10) { pts.push(b); from = i }
+    }
+    let m = pts.len()
+    if m < 4 { return }
+    out.loops.push(out.edges.len())
+    for i in 0..m {
+        let p = pts[(i + m - 1) % m]
+        let c = pts[i]
+        let q = pts[(i + 1) % m]
+        let at = f.node(c)
+        let (_, gy) = f.slope(at)
+        out.edges.push(Edge { a: P.lerp(p, c, 0.5), c, b: P.lerp(c, q, 0.5), t: f.time(at), down: gy })
+    }
+}
+
+/// Which way is out, at node `c`.
+priv fn Field.slope(f: Field, c: u64) -> (f32, f32) {
+    let x = f.d[c + 1] - f.d[c - 1]
+    let y = f.d[c + f.nx] - f.d[c - f.nx]
+    let l = std.f32.max(std.f32.sqrt(x * x + y * y), 0.000001)
+    (x / l, y / l)
+}
+
+/// The height of the metal: a rounded bead, blurred so reflections run without a crease.
+priv fn Field.relief(f: Field) -> Vec<f32> {
+    let a: Vec<f32> = Vec.with_capacity<f32>(f.d.len())
+    for d in f.d { a.push(ramp(0.0 - d, -0.004, 0.024)) }
+    let b = a.clone()
+    for _ in 0..3u64 {
+        for step in [1u64, f.nx] {
+            for c in 2 * step..a.len() - 2 * step {
+                b[c] = (a[c - 2 * step] + a[c - step] * 2.0 + a[c] * 2.0 + a[c + step] * 2.0 + a[c + 2 * step]) * 0.125
+            }
+            std.mem.swap(mut a, mut b)
+        }
+    }
+    move a
+}
+
+/// Fills between the contour's crossings, each row cut into pieces short enough to shade.
+priv fn Field.fill(f: Field, mut out: Flesh, mut rows: Vec<Vec<f32>>, high: Vec<f32>) {
+    for j in 0..rows.len() {
+        rows[j].sort()
+        let y = f.y + j.to_f32() * f.h
+        for q in 0..rows[j].len() / 2 {
+            let x = rows[j][q * 2]
+            let end = rows[j][q * 2 + 1]
+            let cuts = std.f32.max(std.f32.round((end - x) / (f.h * 4.0)), 1.0)
+            let step = (end - x) / cuts
+            for c in 0..cuts.to_u64() {
+                let x0 = x + c.to_f32() * step
+                let mid = f.node(P { x: x0 + step * 0.5, y })
+                let fall = (high[mid - f.nx] - high[mid + f.nx]) / (2.0 * f.h)
+                out.spans.push(Span { y, x0, x1: x0 + step, t: f.time(mid), lean: std.num.clamp<f32>(fall * 0.017, -1.0, 1.0) })
+            }
+        }
+    }
+}
+
+/// Brightness of liquid metal leaning `q`: a bright ridge, a dark horizon under it, a glow at the
+/// foot.
+pub fn mirror(q: f32) -> f32 {
+    let at: [(f32, f32); 7] = [(-1.0, 0.14), (-0.70, 0.50), (-0.34, 1.0), (0.0, 0.84), (0.26, 0.05), (0.62, 0.20), (1.0, 0.80)]
+    for i in 1..7u64 {
+        let (x1, v1) = at[i]
+        if q <= x1 {
+            let (x0, v0) = at[i - 1]
+            return lerp(v0, v1, ramp(q, x0, x1))
+        }
+    }
+    0.80
+}

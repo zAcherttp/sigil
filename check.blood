@@ -1,0 +1,306 @@
+/// Whether a sigil will hold as a tattoo: lines too thin to stay, and gaps that close as ink
+/// spreads. Both are found by rolling a disc of the smallest safe size around inside the flesh, and
+/// around outside it: wherever the disc does not fit is trouble.
+namespace sigil
+
+/// How big the piece is on the body, and what the artist says will hold. All in millimetres.
+@derive(Copy, Eq)
+pub struct Fit { tall: f32 = 150.0, line: f32 = 0.5, gap: f32 = 1.0 }
+
+/// One place that will not hold. `r` is how far around `p` it reaches.
+@derive(Copy)
+pub struct Flaw { p: P, r: f32, gap: bool }
+
+pub struct Report {
+    flaws: Vec<Flaw> = []
+    /// What to add to the flesh, and to the cuts, to put every flaw right.
+    flesh: Work = Work {}
+    cuts: Work = Work {}
+}
+
+pub fn Report.count(r: Report, gap: bool) -> u64 {
+    let n: u64 = 0
+    for f in r.flaws { if f.gap == gap { n += 1 } }
+    n
+}
+
+/// The corners of the art.
+pub fn Design.frame(d: Design) -> (P, P) {
+    let lo = P { x: 9.0, y: 9.0 }
+    let hi = P { x: -9.0, y: -9.0 }
+    for b in d.bounds {
+        if b.n < 2 { continue }
+        lo = P { x: std.f32.min(lo.x, b.lo.x), y: std.f32.min(lo.y, b.lo.y) }
+        hi = P { x: std.f32.max(hi.x, b.hi.x), y: std.f32.max(hi.y, b.hi.y) }
+    }
+    if hi.x < lo.x { return (P { x: -1.0, y: -1.0 }, P { x: 1.0, y: 1.0 }) }
+    (lo, hi)
+}
+
+/// How many millimetres one sigil unit is when the art stands `tall` millimetres.
+pub fn Design.scale(d: Design, tall: f32) -> f32 {
+    let (lo, hi) = d.frame()
+    tall / std.f32.max(hi.y - lo.y, 0.05)
+}
+
+const LOST: f32 = 1000000.0
+
+/// How far each node is from the nearest one where `d` is below zero (`inside`) or not, in cells.
+/// Two passes of an exact squared distance transform, corrected to the edge between nodes.
+priv fn Field.away(f: Field, inside: bool) -> Vec<f32> {
+    let seed: Vec<f32> = Vec.with_capacity<f32>(f.d.len())
+    for d in f.d { seed.push(if (d < 0.0) == inside { 0.0 } else { LOST }) }
+    spread(mut seed, f.nx, f.ny)
+    move seed
+}
+
+/// Turns a map of 0 (source) and `LOST` into distances to the nearest source, in cells.
+priv fn spread(mut g: Vec<f32>, nx: u64, ny: u64) {
+    // Down and up each column first: plain steps to the nearest source.
+    for c in nx..nx * ny { g[c] = std.f32.min(g[c], g[c - nx] + 1.0) }
+    let c = nx * ny - nx
+    while c > 0 { c -= 1; g[c] = std.f32.min(g[c], g[c + nx] + 1.0) }
+    // Then along each row: the lower envelope of the parabolas those steps make.
+    let spot = Vec.filled<u64>(nx, 0)
+    let from = Vec.filled<f32>(nx + 1, 0.0)
+    let row = Vec.filled<f32>(nx, 0.0)
+    for j in 0..ny {
+        let any = false
+        for i in 0..nx {
+            let v = g[j * nx + i]
+            if v < LOST { any = true }
+            row[i] = std.f32.min(v * v, 100000000.0)
+        }
+        if !any { continue }
+        let k: u64 = 0
+        spot[0] = 0
+        from[0] = 0.0 - LOST
+        from[1] = LOST
+        for q in 1..nx {
+            let x = q.to_f32()
+            let s: f32 = 0.0
+            while true {
+                let v = spot[k].to_f32()
+                s = ((row[q] - row[spot[k]]) / (x - v) + x + v) * 0.5
+                if s > from[k] || k == 0 { break }
+                k -= 1
+            }
+            k += 1
+            spot[k] = q
+            from[k] = s
+            from[k + 1] = LOST
+        }
+        k = 0
+        for q in 0..nx {
+            let x = q.to_f32()
+            while from[k + 1] < x { k += 1 }
+            let e = x - spot[k].to_f32()
+            g[j * nx + q] = std.f32.sqrt(e * e + row[spot[k]])
+        }
+    }
+}
+
+/// Looks the design over at the size `fit` gives it.
+pub fn inspect(d: Design, flow: f32, fit: Fit) -> Report {
+    let out = Report {}
+    if d.work.blades.is_empty() { return move out }
+    let mm = d.scale(fit.tall)
+    let thin = fit.line * 0.5 / mm
+    let tight = fit.gap * 0.5 / mm
+    // Three cells to the smaller disc, as far as memory allows.
+    let res = std.num.clamp<f32>(3.2 / std.f32.max(std.f32.min(thin, tight), 0.0001), 260.0, 760.0)
+    let f = pour_all(d, flow, res)
+    let _ = f.keep_largest(d.cuts.blades.is_empty())
+    f.sift(d, thin, false, mut out)
+    f.sift(d, tight, true, mut out)
+    move out
+}
+
+/// Finds where a disc of radius `r` does not fit, in the flesh or (`gap`) in the skin around it.
+priv fn Field.sift(f: Field, d: Design, r: f32, gap: bool, mut out: Report) {
+    let n = f.d.len()
+    let rc = r / f.h
+    // The nodes sit about half a cell inside the edge they measure to.
+    let room = f.away(gap)
+    let core: Vec<f32> = Vec.with_capacity<f32>(n)
+    for c in 0..n { core.push(if room[c] - 0.5 >= rc * 0.96 { 0.0 } else { LOST }) }
+    spread(mut core, f.nx, f.ny)
+    let bad: Vec<bool> = Vec.with_capacity<bool>(n)
+    for c in 0..n { bad.push(room[c] > 0.0 && core[c] - 0.6 > rc) }
+    let seen = Vec.filled<bool>(n, false)
+    let walk = Vec.filled<f32>(n, LOST)
+    let todo: Vec<u64> = []
+    let cells: Vec<u64> = []
+    let border = f.nx + 2
+    for s in border..n - border {
+        if !bad[s] || seen[s] { continue }
+        cells.clear()
+        seen[s] = true
+        todo.push(s)
+        while !todo.is_empty() {
+            let c = todo[todo.len() - 1]
+            todo.truncate(todo.len() - 1)
+            cells.push(c)
+            let x = c % f.nx
+            let y = c / f.nx
+            if x < 2 || y < 2 || x + 3 > f.nx || y + 3 > f.ny { continue }
+            for o in [c - 1, c + 1, c - f.nx, c + f.nx, c - f.nx - 1, c + f.nx + 1, c - f.nx + 1, c + f.nx - 1] {
+                if bad[o] && !seen[o] { seen[o] = true; todo.push(o) }
+            }
+        }
+        f.weigh(d, cells, room, core, rc, gap, mut walk, mut out)
+    }
+}
+
+/// Decides whether one patch is real trouble, and what would mend it. `walk` is scratch, all `LOST`.
+priv fn Field.weigh(f: Field, d: Design, cells: Vec<u64>, room: Vec<f32>, core: Vec<f32>, rc: f32, gap: bool, mut walk: Vec<f32>, mut out: Report) {
+    // How far each cell is from where the disc still fits, walking inside the patch.
+    let doors = f.doors(cells, core, rc, mut walk)
+    let line: Vec<u64> = []
+    for c in cells { if walk[c] == 0.0 { line.push(c) } }
+    let at: u64 = 0
+    while at < line.len() {
+        let c = line[at]
+        at += 1
+        for o in [c - 1, c + 1, c - f.nx, c + f.nx] { if walk[o] == LOST - 1.0 { walk[o] = walk[c] + 1.0; line.push(o) } }
+        for o in [c - f.nx - 1, c + f.nx + 1, c - f.nx + 1, c + f.nx - 1] { if walk[o] == LOST - 1.0 { walk[o] = walk[c] + 1.414; line.push(o) } }
+    }
+    let far: f32 = 0.0
+    let deep: f32 = 0.0
+    for c in cells {
+        if walk[c] < LOST - 1.0 { far = std.f32.max(far, walk[c]) }
+        deep = std.f32.max(deep, core[c])
+    }
+    // Points and crotches are the style, and short ones heal as they are drawn.
+    let slack: f32 = if gap { 4.0 } else { 13.0 }
+    let point = doors == 1
+    let ok = (point && far < rc * slack) || (doors > 1 && deep < rc * 1.35) || cells.len() < 5
+    if !ok { f.mend_patch(d, cells, room, rc, gap, point, far, walk, mut out) }
+    for c in cells { walk[c] = LOST }
+}
+
+/// Marks the cells of a patch as reachable, those at its doors (where the disc fits next to it) as
+/// 0, and returns how many separate doors there are.
+priv fn Field.doors(f: Field, cells: Vec<u64>, core: Vec<f32>, rc: f32, mut walk: Vec<f32>) -> u64 {
+    let edge: Vec<u64> = []
+    for c in cells { if core[c] < rc + 2.2 { walk[c] = LOST - 2.0; edge.push(c) } else { walk[c] = LOST - 1.0 } }
+    let n: u64 = 0
+    let todo: Vec<u64> = []
+    for s in edge {
+        if walk[s] == 0.0 { continue }
+        n += 1
+        walk[s] = 0.0
+        todo.push(s)
+        while !todo.is_empty() {
+            let c = todo[todo.len() - 1]
+            todo.truncate(todo.len() - 1)
+            // Two cells of grace: the band along a door is ragged.
+            for j in 0..5u64 { for i in 0..5u64 {
+                if (c / f.nx) + j < 2 { continue }
+                let o = c + j * f.nx + i - 2 * f.nx - 2
+                if o < walk.len() && walk[o] == LOST - 2.0 { walk[o] = 0.0; todo.push(o) }
+            } }
+        }
+    }
+    n
+}
+
+/// Notes the flaw, and lays discs along the patch's ridge, each close enough to the last to leave
+/// no waist.
+priv fn Field.mend_patch(f: Field, d: Design, cells: Vec<u64>, room: Vec<f32>, rc: f32, gap: bool, point: bool, far: f32, walk: Vec<f32>, mut out: Report) {
+    let lo = f.spot(cells[0])
+    let hi = lo
+    for c in cells {
+        let p = f.spot(c)
+        lo = P { x: std.f32.min(lo.x, p.x), y: std.f32.min(lo.y, p.y) }
+        hi = P { x: std.f32.max(hi.x, p.x), y: std.f32.max(hi.y, p.y) }
+    }
+    let mid = P.lerp(lo, hi, 0.5)
+    // The ring goes on the patch itself, which may curl around its own middle.
+    let at = f.spot(cells[0])
+    for c in cells { let p = f.spot(c); if P.dist(p, mid) < P.dist(at, mid) { at = p } }
+    out.flaws.push(Flaw { p: at, r: std.f32.min(P.dist(lo, hi) * 0.5, rc * 6.0 * f.h), gap })
+    let laid: Vec<P> = []
+    let step = std.f32.max(rc * 0.25, 0.8)
+    // Half a cell more than asked, for the grid's own error.
+    let full = rc * 1.10 + 0.6
+    for c in cells {
+        if room[c] + 0.01 < std.f32.max(std.f32.max(room[c - 1], room[c + 1]), std.f32.max(room[c - f.nx], room[c + f.nx])) - 0.35 { continue }
+        // A needle keeps its point: the mend narrows to nothing where the needle ends.
+        let r = if gap { room[c] + 0.8 } else if point { full * std.f32.min((far - walk[c]) / (rc * 9.0), 1.0) } else { full }
+        if !gap && r < room[c] - 0.4 { continue }
+        let p = if gap { f.spot(c) } else { f.middle(c, room, rc) }
+        let near = false
+        for q in laid { if P.dist(p, q) < step * f.h { near = true; break } }
+        if near { continue }
+        laid.push(p)
+        if gap && f.carved(d, p) { out.cuts.dot(p, rc * 1.15 * f.h, f.t[c], FILL) } else { out.flesh.dot(p, r * f.h, f.t[c], if gap { FILL } else { MEND }) }
+    }
+}
+
+/// The middle of the flesh around node `c`, finer than the grid.
+priv fn Field.middle(f: Field, c: u64, room: Vec<f32>, rc: f32) -> P {
+    let m = std.f32.ceil(rc).to_u64() + 1
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    let n: f32 = 0.0
+    if c / f.nx < m || c % f.nx < m { return f.spot(c) }
+    let from = c - m * f.nx - m
+    for j in 0..2 * m + 1 { for i in 0..2 * m + 1 {
+        let o = from + j * f.nx + i
+        if o >= room.len() || room[o] <= 0.0 { continue }
+        let dx = i.to_f32() - m.to_f32()
+        let dy = j.to_f32() - m.to_f32()
+        let w = std.f32.min(room[o], 1.0) * std.f32.max(1.0 - (dx * dx + dy * dy) / ((rc + 1.0) * (rc + 1.0)), 0.0)
+        x += dx * w
+        y += dy * w
+        n += w
+    } }
+    let at = f.spot(c)
+    if n < 0.01 { at } else { P { x: at.x + x / n * f.h, y: at.y + y / n * f.h } }
+}
+
+/// Whether `p` is skin only because a cut opened it.
+priv fn Field.carved(f: Field, d: Design, p: P) -> bool {
+    for b in d.cut_bounds {
+        if b.n < 2 || p.x < b.lo.x || p.y < b.lo.y || p.x > b.hi.x || p.y > b.hi.y { continue }
+        for i in b.at..b.at + b.n - 1 {
+            let a = d.cut_nodes[i]
+            let e = d.cut_nodes[i + 1]
+            let vx = e.x - a.x
+            let vy = e.y - a.y
+            let s = ui.clamp01(((p.x - a.x) * vx + (p.y - a.y) * vy) / std.f32.max(vx * vx + vy * vy, 0.0000001))
+            if P.dist(p, P { x: a.x + vx * s, y: a.y + vy * s }) < lerp(a.r, e.r, s) + f.h { return true }
+        }
+    }
+    false
+}
+
+/// Mends of one kind belong to one group, so they never web with each other.
+pub const MEND: u64 = 900000001
+pub const FILL: u64 = 900000002
+
+/// How widely a group of blades melts into the body: a mend must add its own width and no more.
+pub fn soften(group: u64, k: f32) -> f32 { if group == MEND { std.f32.min(k, 0.0008) } else if group == FILL { std.f32.min(k, 0.006) } else { k } }
+
+priv fn Work.dot(mut w: Work, p: P, r: f32, t: f32, group: u64) {
+    let at = w.pts.len()
+    w.pts.push(p)
+    w.pts.push(P { x: p.x + 0.0002, y: p.y })
+    w.blades.push(Blade { at, n: 2, w: r, w1: r, prof: .Limb, t0: t, t1: t, solo: true, group })
+}
+
+/// Mends the design until nothing is wrong or nothing more helps. Returns the last look at it.
+pub fn Design.mend(mut d: Design, flow: f32, fit: Fit) -> Report {
+    let look = inspect(d, flow, fit)
+    for _ in 0..4u64 {
+        if look.flaws.is_empty() { break }
+        d.work.absorb(look.flesh)
+        d.cuts.absorb(look.cuts)
+        d.seal()
+        look = inspect(d, flow, fit)
+    }
+    d.touch = Touch {}
+    d.settle_spots(0)
+    move look
+}

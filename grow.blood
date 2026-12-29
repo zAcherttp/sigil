@@ -1,0 +1,503 @@
+/// The tools: what a hand can do on the stage, and how a drawn spine turns into art.
+namespace sigil
+
+@derive(Copy, Eq)
+pub enum Tool { Spine, Blade, Eye, Cut, Pull, Erase }
+
+/// What grows out of a drawn spine.
+@derive(Copy, Eq)
+pub enum Grower { Links, Horns, Flames, Ribs, Wire }
+
+/// One thing the hand did; `size` 1 is the ordinary size. Marks replay in order, so a pull moves only what came before it.
+pub struct Mark { tool: Tool, grower: Grower, size: f32, pts: Vec<P> }
+
+pub fn Mark.duplicate(m: Mark) -> Mark { Mark { tool: m.tool, grower: m.grower, size: m.size, pts: m.pts.clone() } }
+
+/// A point of a blade with its half width there.
+@derive(Copy)
+pub struct Node { x: f32, y: f32, r: f32 }
+
+/// One blade made ready for pouring: where it can be, a fingerprint of everything about it, and the
+/// fewest nodes that still draw its curve (`n` of them from `at`).
+@derive(Copy)
+pub struct Bound { lo: P, hi: P, hash: u64, at: u64, n: u64, w: f32, group: u64 }
+
+/// How far a simplified curve may stray: about a tenth of a point on screen.
+const STRAY: f32 = 0.0003
+
+/// A thick spot on the body that something new can hold on to.
+@derive(Copy)
+struct Spot { p: P, r: f32 }
+
+const SPOT_N: u64 = 400
+const SPOT_H: f32 = 0.0125
+
+/// Finds the body under a point without looking at the blades.
+pub struct Touch { cells: Vec<u32> = [], spots: Vec<Spot> = [] }
+
+/// A finished design: the flesh, the gaps carved out of it, and what makes changing it cheap.
+pub struct Design {
+    work: Work = Work {}
+    cuts: Work = Work {}
+    bounds: Vec<Bound> = []
+    nodes: Vec<Node> = []
+    cut_bounds: Vec<Bound> = []
+    cut_nodes: Vec<Node> = []
+    touch: Touch = Touch {}
+}
+
+pub fn Design.twin(d: Design) -> Design {
+    Design {
+        work: Work { pts: d.work.pts.clone(), blades: d.work.blades.clone() }
+        cuts: Work { pts: d.cuts.pts.clone(), blades: d.cuts.blades.clone() }
+        bounds: d.bounds.clone(), nodes: d.nodes.clone(), cut_bounds: d.cut_bounds.clone(), cut_nodes: d.cut_nodes.clone()
+        touch: Touch { cells: d.touch.cells.clone(), spots: d.touch.spots.clone() }
+    }
+}
+
+/// How long the design was at some moment, so a live stroke can be taken off again.
+@derive(Copy)
+pub struct Length { pts: u64, blades: u64, nodes: u64, cut_pts: u64, cut_blades: u64, cut_nodes: u64 }
+
+pub fn Design.length(d: Design) -> Length {
+    Length { pts: d.work.pts.len(), blades: d.work.blades.len(), nodes: d.nodes.len(), cut_pts: d.cuts.pts.len(), cut_blades: d.cuts.blades.len(), cut_nodes: d.cut_nodes.len() }
+}
+
+pub fn Design.trim(mut d: Design, n: Length) {
+    d.work.pts.truncate(n.pts)
+    d.work.blades.truncate(n.blades)
+    d.bounds.truncate(n.blades)
+    d.nodes.truncate(n.nodes)
+    d.cut_nodes.truncate(n.cut_nodes)
+    d.cuts.pts.truncate(n.cut_pts)
+    d.cuts.blades.truncate(n.cut_blades)
+    d.cut_bounds.truncate(n.cut_blades)
+}
+
+/// Simplifies blade `b` onto `out` and measures it.
+priv fn ready(w: Work, b: Blade, mut out: Vec<Node>) -> Bound {
+    let at = out.len()
+    let lo = P { x: 9.0, y: 9.0 }
+    let hi = P { x: -9.0, y: -9.0 }
+    let h = std.hash.mix64((b.group << 1) | 1u64)
+    if b.n > 1 {
+        let last = (b.n - 1).to_f32()
+        let raw: Vec<Node> = Vec.with_capacity<Node>(b.n)
+        for i in 0..b.n { let p = w.pts[b.at + i]; raw.push(Node { x: p.x, y: p.y, r: b.radius(i.to_f32() / last) }) }
+        out.push(raw[0])
+        let from: u64 = 0
+        let i: u64 = 2
+        while i < b.n {
+            // Can one straight piece stand in for everything from `from` to `i`?
+            let a = raw[from]
+            let e = raw[i]
+            let vx = e.x - a.x
+            let vy = e.y - a.y
+            let inv = 1.0 / std.f32.max(vx * vx + vy * vy, 0.0000001)
+            let ok = true
+            for q in from + 1..i {
+                let c = raw[q]
+                let s = ui.clamp01(((c.x - a.x) * vx + (c.y - a.y) * vy) * inv)
+                let dx = a.x + vx * s - c.x
+                let dy = a.y + vy * s - c.y
+                if dx * dx + dy * dy > STRAY * STRAY || std.f32.abs(lerp(a.r, e.r, s) - c.r) > STRAY { ok = false; break }
+            }
+            if !ok { out.push(raw[i - 1]); from = i - 1 }
+            i += 1
+        }
+        out.push(raw[b.n - 1])
+        for q in at..out.len() {
+            let e = out[q]
+            lo = P { x: std.f32.min(lo.x, e.x - e.r), y: std.f32.min(lo.y, e.y - e.r) }
+            hi = P { x: std.f32.max(hi.x, e.x + e.r), y: std.f32.max(hi.y, e.y + e.r) }
+            h = std.hash.mix64(h ^ ((e.x.to_bits().to_u64() << 32) | e.y.to_bits().to_u64()))
+            h = std.hash.mix64(h ^ e.r.to_bits().to_u64())
+        }
+    }
+    Bound { lo, hi, hash: h, at, n: out.len() - at, w: std.f32.max(b.w, b.w1), group: b.group }
+}
+
+/// Makes the blades added since last time ready for pouring.
+pub fn Design.seal(mut d: Design) {
+    for i in d.bounds.len()..d.work.blades.len() { d.bounds.push(ready(d.work, d.work.blades[i], mut d.nodes)) }
+    for i in d.cut_bounds.len()..d.cuts.blades.len() { d.cut_bounds.push(ready(d.cuts, d.cuts.blades[i], mut d.cut_nodes)) }
+}
+
+priv fn cell_of(p: P) -> Option<u64> {
+    let x = (p.x + 2.5) / SPOT_H
+    let y = (p.y + 2.5) / SPOT_H
+    if !(x >= 1.0 && y >= 1.0 && x < 398.0 && y < 398.0) { return .None }
+    .Some(y.to_u64() * SPOT_N + x.to_u64())
+}
+
+/// The thick spots along blades `from` on.
+priv fn Work.spots(w: Work, from: u64) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    for q in from..w.blades.len() {
+        let b = w.blades[q]
+        if b.n < 2 { continue }
+        let last = (b.n - 1).to_f32()
+        let least = std.f32.min(0.0045, std.f32.max(b.w, b.w1) * 0.8)
+        for i in 0..b.n - 1 {
+            let p = w.pts[b.at + i]
+            let e = w.pts[b.at + i + 1]
+            let r0 = b.radius(i.to_f32() / last)
+            let r1 = b.radius((i + 1).to_f32() / last)
+            let n = (P.dist(p, e) / 0.008).to_u64() + 1
+            for s in 0..n {
+                let t = s.to_f32() / n.to_f32()
+                let r = lerp(r0, r1, t)
+                if r >= least { out.push(Spot { p: P.lerp(p, e, t), r }) }
+            }
+        }
+    }
+    out
+}
+
+/// Remembers the thick spots of blades `from` on.
+pub fn Design.settle_spots(mut d: Design, from: u64) {
+    if d.touch.cells.is_empty() { d.touch.cells = Vec.filled<u32>(SPOT_N * SPOT_N, 0u32) }
+    for s in d.work.spots(from) {
+        let at = cell_of(s.p)
+        if at is .None { continue }
+        if at is .Some(c) { if d.touch.cells[c] == 0u32 { d.touch.spots.push(s) } }
+        let id = d.touch.spots.len().to_u32()
+        let m = (s.r / SPOT_H).to_i64() + 1
+        for j in 0 - m..m + 1 { for i in 0 - m..m + 1 {
+            let q = P { x: s.p.x + i.to_f32() * SPOT_H, y: s.p.y + j.to_f32() * SPOT_H }
+            if P.dist(q, s.p) > s.r + SPOT_H * 0.5 { continue }
+            if cell_of(q) is .Some(c) { if d.touch.cells[c] == 0u32 { d.touch.cells[c] = id } }
+        } }
+    }
+}
+
+/// Whether spot `s` overlaps the body.
+priv fn Touch.meets(t: Touch, s: Spot) -> bool {
+    let .Some(c) = cell_of(s.p) else { return false }
+    for o in [c, c - 1, c + 1, c - SPOT_N, c + SPOT_N] {
+        let id = t.cells[o].to_u64()
+        if id > 0 {
+            let e = t.spots[id - 1]
+            if P.dist(e.p, s.p) < e.r + s.r - std.f32.min(0.003, 0.4 * std.f32.min(e.r, s.r)) { return true }
+        }
+    }
+    false
+}
+
+/// A short tendon from `a` to `b`.
+priv fn Work.tendon(mut w: Work, a: P, b: P, bow: f32) {
+    // No heavier than what it holds.
+    let fat: f32 = 0.0
+    for e in w.blades { fat = std.f32.max(fat, std.f32.max(e.w, e.w1)) }
+    let at = w.pts.len()
+    for i in 0..9u64 {
+        let u = lerp(-0.12, 1.12, i.to_f32() / 8.0)
+        let s = bow * 4.0 * u * (1.0 - u)
+        w.pts.push(P { x: a.x + (b.x - a.x) * u + (b.y - a.y) * s, y: a.y + (b.y - a.y) * u - (b.x - a.x) * s })
+    }
+    w.blades.push(Blade { at, n: 9, w: std.f32.min(0.011, fat), prof: .Rope, t0: 0.0, t1: 0.1, solo: false })
+}
+
+/// Ties a new piece to the body, or to its own reflections when it is the first. The piece is one
+/// copy; its tendon is copied along with it.
+priv fn Design.tie(d: Design, mut w: Work, sym: u64) {
+    let mine = w.spots(0)
+    if mine.is_empty() { return }
+    if !d.touch.spots.is_empty() {
+        for s in mine { if d.touch.meets(s) { return } }
+        let best: f32 = 99.0
+        let a = mine[0].p
+        let b = a
+        let skip = mine.len() / 60 + 1
+        let jump = d.touch.spots.len() / 3000 + 1
+        let i: u64 = 0
+        while i < mine.len() {
+            let j: u64 = 0
+            while j < d.touch.spots.len() {
+                let e = P.dist(mine[i].p, d.touch.spots[j].p)
+                if e < best { best = e; a = mine[i].p; b = d.touch.spots[j].p }
+                j += jump
+            }
+            i += skip
+        }
+        w.tendon(a, b, 0.16)
+        return
+    }
+    // Reflections meet when the piece itself reaches the axis.
+    for axis in 0..std.num.min<u64>(sym % 10, 2) {
+        let best: f32 = 99.0
+        let p = mine[0].p
+        for s in mine {
+            let far = std.f32.abs(if axis == 0 { s.p.x } else { s.p.y }) - s.r
+            if far < best { best = far; p = s.p }
+        }
+        if best > -0.003 { w.tendon(p, if axis == 0 { P { x: 0.0 - p.x, y: p.y } } else { P { x: p.x, y: 0.0 - p.y } }, 0.0) }
+    }
+    if sym / 10 > 1 {
+        let best: f32 = 99.0
+        let a = mine[0].p
+        let b = a
+        let skip = mine.len() / 200 + 1
+        let i: u64 = 0
+        while i < mine.len() {
+            let j: u64 = 0
+            while j < mine.len() {
+                let q = turned(mine[j].p, 1, sym / 10 * 10)
+                let e = P.dist(mine[i].p, q) - mine[i].r - mine[j].r
+                if e < best { best = e; a = mine[i].p; b = q }
+                j += skip
+            }
+            i += skip
+        }
+        if best > -0.003 { w.tendon(a, b, 0.16) }
+    }
+}
+
+/// How far a pull reaches around the point it grabbed.
+pub fn pull_reach(size: f32) -> f32 { std.f32.min(0.28 * size, 0.8) }
+pub fn cut_width(size: f32) -> f32 { std.f32.max(0.025 * size, 0.0025) }
+
+/// Puts mark `m`, the `ix`th, on the design. A `live` mark is still being made: nothing will be
+/// built on it yet, so what only later marks need is left for when it is done.
+pub fn Design.add(mut d: Design, cfg: Cfg, m: Mark, ix: u64, live: bool) {
+    if m.pts.is_empty() { return }
+    let from = d.work.blades.len()
+    match m.tool {
+        .Spine | .Blade | .Eye => {
+            let w = sprout(cfg, m, ix)
+            d.tie(mut w, cfg.sym)
+            d.work.absorb(w.repeated(cfg.sym))
+        }
+        .Cut => {
+            let g = Gen.new(cfg)
+            let way = Way.new(m.pts)
+            way.lay(mut g, cut_width(m.size), 0.20, 0.0, ix + 1)
+            d.cuts.absorb(g.w.repeated(cfg.sym))
+        }
+        .Pull => {
+            let a = m.pts[0]
+            let b = m.pts[m.pts.len() - 1]
+            d.work.pull(a, b, pull_reach(m.size), cfg.sym)
+            d.cuts.pull(a, b, pull_reach(m.size), cfg.sym)
+            d.bounds.clear()
+            d.nodes.clear()
+            d.cut_bounds.clear()
+            d.cut_nodes.clear()
+            from = 0
+            if !live { d.touch = Touch {} }
+        }
+        .Erase => {}
+    }
+    d.seal()
+    if !live { d.settle_spots(from) }
+}
+
+/// A smooth path that can be walked by distance. Points are laid down as the hand moves and never
+/// shift again once the hand is past them.
+struct Way { pts: Vec<P>, run: Vec<f32> }
+
+priv fn Way.new(line: Vec<P>) -> Way {
+    let ctl = thinned(line, 0.05)
+    let w = Way { pts: [], run: [] }
+    let n = ctl.len()
+    if n == 0 { return move w }
+    if n > 1 {
+        for i in 0..n - 1 {
+            let a = ctl[if i == 0 { 0 } else { i - 1 }]
+            let b = ctl[i]
+            let c = ctl[i + 1]
+            let e = ctl[std.num.min<u64>(i + 2, n - 1)]
+            let steps = (P.dist(b, c) * 70.0).to_u64() + 2
+            for j in 0..steps {
+                let t = j.to_f32() / steps.to_f32()
+                w.push(P { x: spline(a.x, b.x, c.x, e.x, t), y: spline(a.y, b.y, c.y, e.y, t) })
+            }
+        }
+    }
+    w.push(ctl[n - 1])
+    move w
+}
+
+priv fn Way.push(mut w: Way, p: P) {
+    let n = w.pts.len()
+    w.run.push(if n == 0 { 0.0 } else { w.run[n - 1] + P.dist(w.pts[n - 1], p) })
+    w.pts.push(p)
+}
+
+priv fn Way.len(w: Way) -> f32 { if w.run.is_empty() { 0.0 } else { w.run[w.run.len() - 1] } }
+
+/// The point `s` along the path and its heading there.
+priv fn Way.at(w: Way, s: f32) -> (P, f32) {
+    let n = w.pts.len()
+    if n < 2 { return (if n == 1 { w.pts[0] } else { P { x: 0.0, y: 0.0 } }, 0.0) }
+    let lo: u64 = 0
+    let hi = n - 1
+    while hi - lo > 1 { let m = (lo + hi) / 2; if w.run[m] <= s { lo = m } else { hi = m } }
+    let a = w.pts[lo]
+    let b = w.pts[hi]
+    let t = ui.clamp01((s - w.run[lo]) / std.f32.max(w.run[hi] - w.run[lo], 0.000001))
+    (P.lerp(a, b, t), std.f32.atan2(b.y - a.y, b.x - a.x))
+}
+
+/// How full a limb of length `len` is at `s`: `least` at both ends, 1 past the taper.
+priv fn limb(s: f32, len: f32, taper: f32, least: f32) -> f32 {
+    lerp(least, 1.0, std.f32.sin(std.f32.HALF_PI * ui.clamp01(std.f32.min(s, len - s) / taper)))
+}
+
+/// Lays the path down as one line of links, `body` wide and tapering over `taper` at both ends to
+/// `least` of that. Only the links near the tip change when the path grows.
+priv fn Way.lay(w: Way, mut g: Gen, body: f32, taper: f32, least: f32, group: u64) {
+    let len = w.len()
+    let link: f32 = 0.05
+    let j: u64 = 0
+    while j.to_f32() * link < len - 0.0001 {
+        let s0 = j.to_f32() * link
+        let s1 = std.f32.min(s0 + link, len)
+        let at = g.w.pts.len()
+        for i in 0..5u64 {
+            let (p, _) = w.at(lerp(s0, s1, i.to_f32() / 4.0))
+            g.w.pts.push(p)
+        }
+        g.w.blades.push(Blade { at, n: 5, w: body * limb(s0, len, taper, least), w1: body * limb(s1, len, taper, least), prof: .Limb, t0: 0.0, t1: 1.0, solo: false, group })
+        j += 1
+    }
+}
+
+/// Drags the flesh around `from` toward `to`, fading with distance, under every copy.
+priv fn Work.pull(mut w: Work, from: P, to: P, reach: f32, sym: u64) {
+    let n = copies(sym)
+    for i in 0..w.pts.len() {
+        let p = w.pts[i]
+        let x = p.x
+        let y = p.y
+        let near = false
+        for c in 0..n {
+            let a = turned(from, c, sym)
+            let b = turned(to, c, sym)
+            let d = P.dist(p, a) / reach
+            // Far flesh stays exactly where it was, so it need not be poured again.
+            if d > 2.4 { continue }
+            near = true
+            let k = std.f32.exp(0.0 - d * d * 1.8)
+            x += (b.x - a.x) * k
+            y += (b.y - a.y) * k
+        }
+        if near { w.pts[i] = P { x, y } }
+    }
+}
+
+/// Grows one spine, blade or eye. Every step along a spine has its own random stream, so what has
+/// grown stays put while the line gets longer.
+priv fn sprout(cfg: Cfg, m: Mark, ix: u64) -> Work {
+    let seed = scramble(ix + 77) ^ cfg.detail
+    let g = Gen.new(Cfg { seed, ..cfg })
+    let k = m.size
+    let fine = std.f32.min(k, 1.0)
+    g.fine = fine
+    if m.tool is .Eye {
+        let c = m.pts[0]
+        let e = m.pts[m.pts.len() - 1]
+        let r = std.f32.max(P.dist(c, e), 0.03)
+        g.cell(c, r, r, std.f32.atan2(e.y - c.y, e.x - c.x), 0.016 * k + r * 0.10, 0.0)
+        return move g.w
+    }
+    let way = Way.new(m.pts)
+    let len = way.len()
+    let thick = if k < 1.0 { k } else { std.f32.sqrt(k) }
+    let (body, least): (f32, f32) = if m.tool is .Blade { (0.030 * k, 0.0) } else { match m.grower {
+        .Links => (0.016 * thick, 0.0)
+        .Horns | .Flames => (0.034 * thick, 0.0)
+        .Ribs => (0.026 * thick, 0.0)
+        .Wire => (0.014 * thick, 0.5)
+    } }
+    way.lay(mut g, body * (0.30 + 0.75 * cfg.weight), if m.tool is .Blade { 0.45 } else { 0.30 }, least, ix + 1)
+    if m.tool is .Blade || len < 0.12 { return move g.w }
+    let s: f32 = 0.02 * k
+    for i in 0..900u64 {
+        g.r = Rng.new(seed ^ scramble(i * 2 + 1))
+        g.d = Rng.new(seed ^ scramble(i * 2 + 2))
+        let zig: f32 = if i % 2 == 0 { 1.0 } else { -1.0 }
+        let step = match m.grower { .Links => 0.110, .Horns => 0.105, .Flames => 0.062, .Ribs => 0.125, .Wire => 0.085 } * k * g.r.range(0.78, 1.25) * lerp(1.35, 0.8, cfg.growth)
+        s += step
+        if s > len - 0.03 { break }
+        // Smaller toward both ends, so the piece tapers like a limb, and what grows at the tip swells
+        // as the hand moves on.
+        let full = std.f32.min(lerp(0.42, 1.0, ramp(s, 0.0, 0.38)), lerp(0.10, 1.0, ramp(len - s, 0.0, 0.38)))
+        let (p, h) = way.at(s)
+        let nx = 0.0 - std.f32.sin(h)
+        let ny = std.f32.cos(h)
+        let t: f32 = 0.0
+        match m.grower {
+            .Links => {
+                let r = 0.088 * k * full * g.r.range(0.72, 1.3)
+                let c = P { x: p.x + nx * zig * r * 0.66, y: p.y + ny * zig * r * 0.66 }
+                g.cell(c, r, r * g.r.range(1.0, 1.2), h + g.r.jit(0.4), r * 0.26 + 0.007 * fine, t)
+                let back = if g.r.chance(0.4) { std.f32.PI } else { 0.0 }
+                let turn = if back > 0.0 { 0.0 - zig } else { zig }
+                let b = g.sweep(Sweep {
+                    from: P { x: c.x + nx * zig * r * 0.95, y: c.y + ny * zig * r * 0.95 }, head: h + back + turn * g.r.range(0.35, 0.8)
+                    len: g.r.range(0.20, 0.46) * k * full * (0.5 + cfg.thorns), k0: turn * 0.3, k1: turn * g.r.range(-1.8, 1.4), w: 0.026 * k * full, t0: t, t1: t + 0.3
+                })
+                g.dress(b, 0.08, 0.5, (cfg.growth * 2.4).to_u64(), if turn > 0.0 { .Left } else { .Right }, 0.17 * k)
+            }
+            .Horns => {
+                let b = g.sweep(Sweep {
+                    from: p, head: h + zig * g.r.range(0.35, 0.75), len: g.r.range(0.32, 0.68) * k * full * (0.6 + 0.8 * cfg.thorns)
+                    k0: zig * g.r.range(-0.4, 0.5), k1: zig * g.r.range(-3.4, 2.6), w: 0.038 * k * full, t0: t, t1: t + 0.3
+                })
+                g.dress(b, 0.10, 0.66, 1 + (cfg.growth * 2.6).to_u64(), .Both, 0.20 * k * full)
+            }
+            .Flames => {
+                let flip: f32 = if g.r.chance(0.35) { std.f32.PI } else { 0.0 }
+                let side = if flip > 0.0 { 0.0 - zig } else { zig }
+                let size = 0.20 * k * full * g.r.range(0.75, 1.3)
+                let b = g.hook(p, h + flip, side, size, 0.030 * k * full, t)
+                g.dress(b, 0.12, 0.72, 1 + (cfg.growth * 2.4).to_u64(), if side > 0.0 { .Left } else { .Right }, size * 0.85)
+            }
+            .Ribs => {
+                let long = g.r.range(0.34, 0.52) * k * full * (0.7 + 0.5 * cfg.thorns)
+                let lean = g.r.range(0.75, 1.1)
+                let hook = g.r.range(1.6, 3.0)
+                for q in 0..2u64 {
+                    let z: f32 = if q == 0 { 1.0 } else { -1.0 }
+                    let b = g.sweep(Sweep { from: p, head: h + z * lean, len: long, k0: z * 0.5, k1: 0.0 - z * hook, w: 0.034 * k * full, t0: t, t1: t + 0.3 })
+                    g.dress(b, 0.15, 0.7, 1 + (cfg.growth * 1.8).to_u64(), if z > 0.0 { .Right } else { .Left }, 0.13 * k * full)
+                }
+                if g.r.chance(0.3 + 0.5 * cfg.growth) { g.cell(p, 0.040 * k * full, 0.052 * k * full, h, 0.014 * k, t) }
+            }
+            .Wire => {
+                for q in 0..2u64 {
+                    let z: f32 = if q == 0 { zig } else { 0.0 - zig }
+                    let _ = g.sweep(Sweep { from: p, head: h + z * g.r.range(0.7, 1.3) + (if q == 1 { std.f32.PI } else { 0.0 }), len: g.r.range(0.07, 0.17) * k * (0.5 + cfg.thorns), k1: g.r.jit(1.4), w: 0.015 * k, t0: t, t1: t + 0.2 })
+                }
+                if g.r.chance(0.18 * cfg.growth) { g.cell(P { x: p.x + nx * zig * 0.03 * k, y: p.y + ny * zig * 0.03 * k }, 0.034 * k, 0.034 * k, h, 0.010 * k, t) }
+            }
+        }
+    }
+    // Both ends run out into needles.
+    if len > 0.25 {
+        for e in 0..2u64 {
+            g.r = Rng.new(seed ^ (900 + e))
+            let (p, h) = way.at(if e == 0 { 0.05 } else { len - 0.05 })
+            let head = if e == 0 { h + std.f32.PI } else { h }
+            for q in 0..3u64 {
+                let z = q.to_f32() - 1.0
+                let _ = g.sweep(Sweep { from: p, head: head + z * g.r.range(0.18, 0.42), len: (if q == 1 { 0.30 } else { 0.18 }) * k * g.r.range(0.8, 1.25), k0: 0.0 - z * 0.6, k1: z * 1.6, w: (if q == 1 { 0.024 } else { 0.016 }) * k, t0: 0.5, t1: 0.8 })
+            }
+        }
+    }
+    move g.w
+}
+
+/// The newest mark under `p` (or under any of its copies), if one is close enough to rub out.
+pub fn mark_at(marks: Vec<Mark>, p: P, sym: u64) -> Option<u64> {
+    for back in 0..marks.len() {
+        let i = marks.len() - 1 - back
+        let m = marks[i]
+        let near = if m.tool is .Eye && m.pts.len() > 1 { P.dist(m.pts[0], m.pts[m.pts.len() - 1]) + 0.03 } else { 0.085f32 }
+        for q in m.pts {
+            for c in 0..copies(sym) { if P.dist(turned(q, c, sym), p) < near { return .Some(i) } }
+        }
+    }
+    .None
+}

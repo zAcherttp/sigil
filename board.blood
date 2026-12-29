@@ -1,0 +1,890 @@
+/// The live picture. The stage is cut into tiles; each tile keeps its own piece of the distance
+/// field and its own pixels. A tile is poured again only when the blades that reach it change, and
+/// tiles are worked on in parallel, so a stroke costs what the stroke touches and not what is
+/// already there.
+namespace sigil
+
+/// Field cells along one tile (a cell is one point) and the margin around them.
+const CELLS: u64 = 128
+const PAD: u64 = 8
+const SIDE: u64 = 144
+const AREA: u64 = 20736
+/// Paint blocks along one tile: 4 cells each.
+const BLOCKS: u64 = 32
+const FAR_OFF: f32 = 1000.0
+/// Up to this many tiles are done where we are. Handing so little to other threads costs more in
+/// waiting for them than it saves, above all on a busy machine.
+const FEW: u64 = 14
+
+/// Where sigil space sits on the board, in points, and how many pixels a point is.
+@derive(Copy, Eq)
+pub struct View { x: f32, y: f32, k: f32, w: f32, h: f32, z: u64 }
+
+/// How the body is painted. Everything but `line` and `pal` can change from frame to frame.
+@derive(Copy)
+pub struct Look {
+    line: Line
+    pal: Palette
+    /// The ink runs through the body from 0 to 1.
+    grown: f32 = 1.0
+    charge: f32 = 0.0
+    clock: f32 = 0.0
+    /// Swells the whole body a hair; for breathing.
+    breath: f32 = 0.0
+    /// How far the fire has climbed; below 0 there is none.
+    front: f32 = -1.0
+}
+
+struct Tile {
+    x: u64
+    y: u64
+    sig: u64 = 0
+    pour: bool = false
+    paint: bool = false
+    /// Nothing of the body reaches this tile.
+    bare: bool = true
+    /// The pixels changed since they were last sent to the screen.
+    sent: bool = true
+    list: Vec<u32> = []
+    /// How many of `list` were there before the stroke in hand, the fingerprint of those, and the
+    /// field they made, kept so a stroke only pours itself.
+    old: u64 = 0
+    old_sig: u64 = 0
+    kept_sig: u64 = 0
+    kept: Vec<f32> = []
+    d: Vec<f32> = []
+    own: Vec<f32> = []
+    lean: Vec<f32> = []
+    /// `lean` matches `d`. Solid ink never asks for it.
+    sloped: bool = false
+    tmp: Vec<f32> = []
+    lo: Vec<f32> = []
+    hi: Vec<f32> = []
+    px: Vec<u8> = []
+    image: ui.ImageId = ui.ImageId.none()
+}
+
+pub struct Board {
+    view: View = View { x: 0.0, y: 0.0, k: 1.0, w: 0.0, h: 0.0, z: 2 }
+    nx: u64 = 0
+    ny: u64 = 0
+    tiles: Vec<Tile> = []
+    flow: f32 = -1.0
+    /// When the ink reaches each spot, on a grid of 2 points; built only for growth, pulse and fire.
+    timed: bool = false
+    tw: u64 = 0
+    th: u64 = 0
+    times: Vec<f32> = []
+    /// Counts updates, to take turns painting tiles where only the metal's shimmer moved.
+    turn: u64 = 0
+    /// Tiles poured and painted by the last update, for measuring.
+    poured: u64 = 0
+    painted: u64 = 0
+}
+
+priv fn mix(h: u64, x: u64) -> u64 { std.hash.mix64(h ^ x) }
+
+/// Points the board at a stage. Changing anything starts it over.
+pub fn Board.aim(mut b: Board, v: View) {
+    if b.view == v { return }
+    let nx = (v.w / CELLS.to_f32()).to_u64() + 1
+    let ny = (v.h / CELLS.to_f32()).to_u64() + 1
+    if nx != b.nx || ny != b.ny || v.z != b.view.z {
+        let keep: Vec<ui.ImageId> = []
+        for t in b.tiles { keep.push(t.image) }
+        b.tiles = []
+        for y in 0..ny { for x in 0..nx {
+            let i = b.tiles.len()
+            b.tiles.push(Tile { x, y, image: if i < keep.len() { keep[i] } else { ui.ImageId.none() } })
+        } }
+        b.nx = nx
+        b.ny = ny
+    }
+    for i in 0..b.tiles.len() { b.tiles[i].sig = 1u64 }
+    b.view = v
+    b.timed = false
+}
+
+/// How much of the picture changes between two updates: nothing but what was drawn, the slow shimmer
+/// of metal, or all of it.
+@derive(Copy, Eq)
+pub enum Moving { Still, Shimmer, All }
+
+/// Brings the picture up to `d` as seen by `look`. `moving` says how the look changed since
+/// last time. The first `settled` blades are not part of a stroke in hand.
+pub fn Board.update(mut b: Board, d: Design, flow: f32, settled: u64, look: Look, moving: Moving, fire: Fire) needs { std.tasks.Tasks } {
+    let v = b.view
+    b.poured = 0
+    b.painted = 0
+    let changed = b.sort_blades(d, flow, settled)
+    if changed { b.timed = false }
+    let wants_time = look.grown < 1.0 || look.charge > 0.0 || look.front >= 0.0
+    let web_pt = web(flow) * v.k
+    if changed {
+        let live = settled < d.bounds.len()
+        let many: u64 = 0
+        for t in b.tiles { if t.pour { many += 1 } }
+        if many <= FEW {
+            for i in 0..b.tiles.len() { if b.tiles[i].pour { b.tiles[i].fill_field(d, v, web_pt, live) } }
+        } else {
+            std.tasks.par_for_chunks_mut<Tile>(mut b.tiles.items.view_of_mut(), 1) { _, mut part =>
+                if part[0].pour { part[0].fill_field(d, v, web_pt, live) }
+            }
+        }
+    }
+    if wants_time && !b.timed { b.run_ink() }
+    let hot = look.front >= 0.0
+    b.turn += 1
+    for i in 0..b.tiles.len() {
+        let t = b.tiles[i]
+        if t.pour { b.poured += 1 }
+        // Shimmer is too slow to see at half the rate, so tiles take turns.
+        let due = match moving { .Still => false, .Shimmer => (t.x + t.y + b.turn) % 2 == 0, .All => true }
+        let go = t.pour || (due && !t.bare) || (hot && fire.reaches(v, t.x, t.y))
+        b.tiles[i].paint = go
+        if go { b.painted += 1 }
+    }
+    if b.painted > 0 {
+        let ink = Inkwell.fill(look)
+        let tw = b.tw
+        let th = b.th
+        let times = b.times.view_of()
+        if b.painted <= FEW && !hot {
+            for i in 0..b.tiles.len() {
+                if !b.tiles[i].paint { continue }
+                b.tiles[i].shade(v, look, ink, times, tw, th)
+                b.tiles[i].sent = false
+            }
+            return
+        }
+        std.tasks.par_for_chunks_mut<Tile>(mut b.tiles.items.view_of_mut(), 1) { _, mut part =>
+            if part[0].paint {
+                part[0].shade(v, look, ink, times, tw, th)
+                if hot { fire.glow_on(v, part[0].x, part[0].y, mut part[0].px) }
+                part[0].sent = false
+            }
+        }
+    }
+}
+
+/// Hands every blade to the tiles it reaches and marks the tiles whose set of blades changed.
+priv fn Board.sort_blades(mut b: Board, d: Design, flow: f32, settled: u64) -> bool {
+    let v = b.view
+    let n = b.tiles.len()
+    if n == 0 { return false }
+    let sigs = Vec.filled<u64>(n, scramble(flow.to_bits().to_u64()) | 2u64)
+    let empty = sigs[0]
+    let more = web(flow) + 3.0 / v.k
+    let olds: Vec<u64> = []
+    for q in 0..d.bounds.len() + 1 {
+        if q == settled { olds = sigs.clone() }
+        if q == d.bounds.len() { break }
+        let e = d.bounds[q]
+        let (i0, i1, j0, j1) = b.reach_of(e, more)
+        for j in j0..j1 { for i in i0..i1 { sigs[j * b.nx + i] = mix(sigs[j * b.nx + i], e.hash) } }
+    }
+    for e in d.cut_bounds {
+        let (i0, i1, j0, j1) = b.reach_of(e, more)
+        for j in j0..j1 { for i in i0..i1 { sigs[j * b.nx + i] = mix(sigs[j * b.nx + i], e.hash + 1) } }
+    }
+    let any = false
+    for i in 0..n {
+        let go = sigs[i] != b.tiles[i].sig
+        b.tiles[i].pour = go
+        if go {
+            any = true
+            b.tiles[i].sig = sigs[i]
+            b.tiles[i].bare = sigs[i] == empty
+            b.tiles[i].list.clear()
+            b.tiles[i].old = 0
+            b.tiles[i].old_sig = if olds.is_empty() { sigs[i] } else { olds[i] }
+        }
+    }
+    if !any { return false }
+    for q in 0..d.bounds.len() {
+        let (i0, i1, j0, j1) = b.reach_of(d.bounds[q], more)
+        for j in j0..j1 { for i in i0..i1 {
+            let c = j * b.nx + i
+            if b.tiles[c].pour {
+                b.tiles[c].list.push(q.to_u32())
+                if q < settled { b.tiles[c].old = b.tiles[c].list.len() }
+            }
+        } }
+    }
+    true
+}
+
+/// The tile columns and rows a blade can touch.
+priv fn Board.reach_of(b: Board, e: Bound, more: f32) -> (u64, u64, u64, u64) {
+    let v = b.view
+    let s = CELLS.to_f32()
+    let p = PAD.to_f32()
+    let x0 = (e.lo.x - more) * v.k + v.x - p
+    let x1 = (e.hi.x + more) * v.k + v.x + p
+    let y0 = (e.lo.y - more) * v.k + v.y - p
+    let y1 = (e.hi.y + more) * v.k + v.y + p
+    if x1 < 0.0 || y1 < 0.0 { return (0, 0, 0, 0) }
+    let i0 = (std.f32.max(x0, 0.0) / s).to_u64()
+    let j0 = (std.f32.max(y0, 0.0) / s).to_u64()
+    (std.num.min<u64>(i0, b.nx), std.num.min<u64>((x1 / s).to_u64() + 1, b.nx), std.num.min<u64>(j0, b.ny), std.num.min<u64>((y1 / s).to_u64() + 1, b.ny))
+}
+
+/// Pours this tile's blades, carves its cuts, and works out the metal's slope.
+priv fn Tile.fill_field(mut t: Tile, d: Design, v: View, web_pt: f32, live: bool) {
+    if t.d.len() != AREA {
+        t.d = Vec.filled<f32>(AREA, FAR_OFF)
+        t.own = Vec.filled<f32>(AREA, FAR_OFF)
+        t.lean = Vec.filled<f32>(AREA, 0.0)
+        t.tmp = Vec.filled<f32>(AREA, 0.0)
+        t.lo = Vec.filled<f32>(BLOCKS * BLOCKS, FAR_OFF)
+        t.hi = Vec.filled<f32>(BLOCKS * BLOCKS, FAR_OFF)
+    }
+    {
+        let all: [f32] = t.d.items.slice_mut(0, AREA)
+        std.slice.fill<f32>(mut all, FAR_OFF)
+    }
+    if t.bare { return }
+    let ox = v.x - (t.x * CELLS).to_f32() + PAD.to_f32()
+    let oy = v.y - (t.y * CELLS).to_f32() + PAD.to_f32()
+    let i: u64 = 0
+    if live && t.kept_sig == t.old_sig && t.kept.len() == AREA {
+        let to: [f32] = t.d.items.slice_mut(0, AREA)
+        let _ = std.slice.copy_from<f32>(mut to, t.kept.view_of())
+        i = t.old
+    }
+    while i < t.list.len() || (live && i == t.old && t.kept_sig != t.old_sig) {
+        if live && i == t.old && t.kept_sig != t.old_sig {
+            t.kept = t.d.clone()
+            t.kept_sig = t.old_sig
+            continue
+        }
+        let b = d.bounds[t.list[i].to_u64()]
+        let j = i + 1
+        // Links of one spine are one line: they join edge to edge, with no web between.
+        while b.group != 0 && j < t.list.len() && d.bounds[t.list[j].to_u64()].group == b.group { j += 1 }
+        let box = Reach.none()
+        let fat: f32 = 0.0
+        for q in i..j {
+            let e = d.bounds[t.list[q].to_u64()]
+            fat = std.f32.max(fat, e.w)
+            pour_blade(mut t.own, d.nodes.view_of(), e, ox, oy, v.k, web_pt, mut box)
+        }
+        melt(mut t.d, mut t.own, box, soften(b.group, std.num.clamp<f32>(fat * v.k * 2.2, 0.001 * v.k, web_pt) / v.k) * v.k)
+        i = j
+    }
+    for e in d.cut_bounds {
+        let box = Reach.none()
+        pour_blade(mut t.own, d.cut_nodes.view_of(), e, ox, oy, v.k, web_pt, mut box)
+        if box.i1 <= box.i0 || box.j1 <= box.j0 { continue }
+        for j in box.j0..box.j1 { for i in box.i0..box.i1 {
+            let c = j * SIDE + i
+            t.d[c] = std.f32.max(t.d[c], 0.0 - t.own[c])
+            t.own[c] = FAR_OFF
+        } }
+    }
+    t.sloped = false
+    t.survey()
+}
+
+/// The cells a pour has touched.
+@derive(Copy)
+struct Reach { i0: u64, i1: u64, j0: u64, j1: u64 }
+priv fn Reach.none() -> Reach { Reach { i0: SIDE, i1: 0, j0: SIDE, j1: 0 } }
+
+/// Half width of a blade at `u`.
+pub fn Blade.radius(b: Blade, u: f32) -> f32 {
+    if b.prof is .Limb { lerp(b.w, b.w1, u) } else { b.w * b.prof.at(u) }
+}
+
+const RAMP8: [f32; 8] = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]
+
+/// Distance from every nearby cell to blade `b`, kept where it is the nearest so far.
+priv fn pour_blade(mut own: Vec<f32>, nodes: [Node], b: Bound, ox: f32, oy: f32, k: f32, web_pt: f32, mut box: Reach) {
+    if b.n < 2 { return }
+    let top = SIDE.to_f32()
+    let more = std.num.clamp<f32>(b.w * k * 2.2, 0.001 * k, web_pt) + 2.0
+    let steps = std.simd.f32x8.from_array(RAMP8)
+    let zero = std.simd.f32x8.splat(0.0)
+    let one = std.simd.f32x8.splat(1.0)
+    let line: [Node] = nodes[b.at..b.at + b.n]
+    for i in 0..b.n - 1 {
+        let p = line[i]
+        let q = line[i + 1]
+        let ra = std.f32.max(p.r * k, 0.6)
+        let r1 = std.f32.max(q.r * k, 0.6)
+        let px = p.x * k + ox
+        let py = p.y * k + oy
+        let vx = (q.x - p.x) * k
+        let vy = (q.y - p.y) * k
+        let reach = std.f32.max(ra, r1) + more
+        let x0 = std.f32.min(px, px + vx) - reach
+        let x1 = std.f32.max(px, px + vx) + reach
+        let y0 = std.f32.min(py, py + vy) - reach
+        let y1 = std.f32.max(py, py + vy) + reach
+        if x1 < 0.0 || y1 < 0.0 || x0 >= top || y0 >= top { continue }
+        let j0 = std.f32.max(y0, 0.0).to_u64()
+        let j1 = std.num.min<u64>(y1.to_u64() + 1, SIDE)
+        let size = vx * vx + vy * vy
+        let inv = 1.0 / std.f32.max(size, 0.000001)
+        // A slanted blade crosses each row in a band; the rest of its box is never looked at.
+        let steep = std.f32.abs(vy) > 0.5
+        let slant = if steep { vx / vy } else { 0.0 }
+        let band = if steep { reach * std.f32.sqrt(size) / std.f32.abs(vy) } else { 0.0 }
+        let sx = std.simd.f32x8.splat(vx)
+        let gx = std.simd.f32x8.splat(vx * inv)
+        let base = std.simd.f32x8.splat(ra)
+        let grow = std.simd.f32x8.splat(r1 - ra)
+        let vy8 = std.simd.f32x8.splat(vy)
+        box.j0 = std.num.min<u64>(box.j0, j0)
+        box.j1 = std.num.max<u64>(box.j1, j1)
+        for j in j0..j1 {
+            let y = j.to_f32() - py
+            let a = x0
+            let e = x1
+            if steep {
+                a = std.f32.max(a, px + y * slant - band)
+                e = std.f32.min(e, px + y * slant + band)
+            }
+            if e < 0.0 || a >= top || e < a { continue }
+            // Whole lanes of eight, so the row needs no tail.
+            let i0 = std.f32.max(a, 0.0).to_u64() / 8 * 8
+            let i1 = std.num.min<u64>((e.to_u64() / 8 + 1) * 8, SIDE)
+            if i0 < box.i0 { box.i0 = i0 }
+            if i1 > box.i1 { box.i1 = i1 }
+            let gy = std.simd.f32x8.splat(y * vy * inv)
+            let y8 = std.simd.f32x8.splat(y)
+            let row: [f32] = own.items.slice_mut(j * SIDE, j * SIDE + SIDE)
+            let c = i0
+            while c < i1 {
+                let x = std.simd.f32x8.add(std.simd.f32x8.splat(c.to_f32() - px), steps)
+                let s = std.simd.f32x8.min(std.simd.f32x8.max(std.simd.f32x8.fma(x, gx, gy), zero), one)
+                let dx = std.simd.f32x8.sub(x, std.simd.f32x8.mul(sx, s))
+                let dy = std.simd.f32x8.sub(y8, std.simd.f32x8.mul(vy8, s))
+                let len = std.simd.f32x8.sqrt(std.simd.f32x8.fma(dx, dx, std.simd.f32x8.mul(dy, dy)))
+                let d = std.simd.f32x8.sub(len, std.simd.f32x8.fma(grow, s, base))
+                std.simd.f32x8.store_slice(std.simd.f32x8.min(std.simd.f32x8.load_slice(row, c), d), mut row, c)
+                c += 8
+            }
+        }
+    }
+}
+
+/// Melts what was just poured into the body and clears it for the next pour.
+priv fn melt(mut d: Vec<f32>, mut own: Vec<f32>, box: Reach, k: f32) {
+    if box.i1 <= box.i0 || box.j1 <= box.j0 { return }
+    let kk = std.simd.f32x8.splat(k)
+    let inv = std.simd.f32x8.splat(1.0 / k)
+    let quarter = std.simd.f32x8.splat(k * 0.25)
+    let zero = std.simd.f32x8.splat(0.0)
+    let far = std.simd.f32x8.splat(FAR_OFF)
+    for j in box.j0..box.j1 {
+        let to: [f32] = d.items.slice_mut(j * SIDE, j * SIDE + SIDE)
+        let from: [f32] = own.items.slice_mut(j * SIDE, j * SIDE + SIDE)
+        let c = box.i0
+        while c < box.i1 {
+            let a = std.simd.f32x8.load_slice(to, c)
+            let b = std.simd.f32x8.load_slice(from, c)
+            let m = std.simd.f32x8.mul(std.simd.f32x8.max(std.simd.f32x8.sub(kk, std.simd.f32x8.abs(std.simd.f32x8.sub(a, b))), zero), inv)
+            let out = std.simd.f32x8.sub(std.simd.f32x8.min(a, b), std.simd.f32x8.mul(std.simd.f32x8.mul(m, m), quarter))
+            std.simd.f32x8.store_slice(out, mut to, c)
+            std.simd.f32x8.store_slice(far, mut from, c)
+            c += 8
+        }
+    }
+}
+
+/// How far the metal tips toward the foot of the page, from a rounded and blurred bead.
+priv fn Tile.slope(mut t: Tile, k: f32) {
+    let lo = std.simd.f32x8.splat(0.0)
+    let hi = std.simd.f32x8.splat(1.0)
+    // ramp(-d, -0.004k, 0.024k), eight cells at a time.
+    let gain = std.simd.f32x8.splat(-1.0 / (0.028 * k))
+    let lift = std.simd.f32x8.splat(0.004 / 0.028)
+    let three = std.simd.f32x8.splat(3.0)
+    let two = std.simd.f32x8.splat(2.0)
+    let c: u64 = 0
+    {
+        let d: [f32] = t.d.view_of()
+        let to: [f32] = t.lean.items.slice_mut(0, AREA)
+        while c < AREA {
+            let s = std.simd.f32x8.min(std.simd.f32x8.max(std.simd.f32x8.fma(std.simd.f32x8.load_slice(d, c), gain, lift), lo), hi)
+            std.simd.f32x8.store_slice(std.simd.f32x8.mul(std.simd.f32x8.mul(s, s), std.simd.f32x8.sub(three, std.simd.f32x8.mul(two, s))), mut to, c)
+            c += 8
+        }
+    }
+    let eighth = std.simd.f32x8.splat(0.125)
+    for _ in 0..2u64 {
+        for step in [1u64, SIDE] {
+            {
+                let a: [f32] = t.lean.view_of()
+                let to: [f32] = t.tmp.items.slice_mut(0, AREA)
+                let q = 2 * step
+                while q + 2 * step + 8 <= AREA {
+                    let mid = std.simd.f32x8.add(std.simd.f32x8.add(std.simd.f32x8.load_slice(a, q - step), std.simd.f32x8.load_slice(a, q)), std.simd.f32x8.load_slice(a, q + step))
+                    let far = std.simd.f32x8.add(std.simd.f32x8.load_slice(a, q - 2 * step), std.simd.f32x8.load_slice(a, q + 2 * step))
+                    std.simd.f32x8.store_slice(std.simd.f32x8.mul(std.simd.f32x8.fma(mid, two, far), eighth), mut to, q)
+                    q += 8
+                }
+            }
+            std.mem.swap(mut t.lean, mut t.tmp)
+        }
+    }
+    {
+        let a: [f32] = t.lean.view_of()
+        let to: [f32] = t.tmp.items.slice_mut(0, AREA)
+        let steep = std.simd.f32x8.splat(0.0085 * k)
+        let down = std.simd.f32x8.splat(-1.0)
+        let q = SIDE
+        while q + SIDE + 8 <= AREA {
+            let e = std.simd.f32x8.mul(std.simd.f32x8.sub(std.simd.f32x8.load_slice(a, q - SIDE), std.simd.f32x8.load_slice(a, q + SIDE)), steep)
+            std.simd.f32x8.store_slice(std.simd.f32x8.min(std.simd.f32x8.max(e, down), hi), mut to, q)
+            q += 8
+        }
+    }
+    std.mem.swap(mut t.lean, mut t.tmp)
+}
+
+/// The nearest and farthest distance in each paint block, with room for the metal to sway.
+priv fn Tile.survey(mut t: Tile) {
+    for j in 0..BLOCKS { for i in 0..BLOCKS {
+        let lo = FAR_OFF
+        let hi = 0.0 - FAR_OFF
+        for y in 0..4u64 {
+            // Every second cell will do: the field cannot change by more than the step.
+            let row = (PAD + j * 4 + y) * SIDE + PAD + i * 4
+            for x in 0..2u64 {
+                let d = t.d[row + x * 2]
+                lo = std.f32.min(lo, d)
+                hi = std.f32.max(hi, d)
+            }
+        }
+        t.lo[j * BLOCKS + i] = lo - 2.0
+        t.hi[j * BLOCKS + i] = hi + 2.0
+    } }
+}
+
+/// Every colour a frame needs, worked out once and packed as a pixel. `edge` runs from the ground to
+/// the ink in 256 steps.
+struct Inkwell { bg: u32, ink: u32, hot: u32, rim: u32, char: u32, edge: [u32; 257], metal: [u32; 256], heat: [u32; 256] }
+
+priv fn pack(c: ui.Color) -> u32 {
+    let out: u32 = 0u32
+    for ch in [c.b, c.g, c.r] {
+        let s = if ch <= 0.0031308 { ch * 12.92 } else { 1.055 * std.f32.pow(ch, 1.0 / 2.4) - 0.055 }
+        out = (out << 8) | (ui.clamp01(s) * 255.0 + 0.5).to_u32()
+    }
+    out | 4278190080u32
+}
+
+priv fn Inkwell.fill(look: Look) -> Inkwell {
+    let pal = look.pal
+    let shades = metal(pal)
+    let steps: [u32; 17] = [0u32; 17]
+    for i in 0..17u64 { steps[i] = pack(shades[i]) }
+    let bg = pack(pal.bg)
+    let ink = pack(pal.ink)
+    let m: [u32; 256] = [0u32; 256]
+    let h: [u32; 256] = [0u32; 256]
+    let e: [u32; 257] = [0u32; 257]
+    for i in 0..257u64 { e[i] = blend(bg, ink, i.to_f32() / 256.0) }
+    for i in 0..256u64 {
+        let f = ui.clamp01(mirror(i.to_f32() / 127.5 - 1.0)) * 15.999
+        let a = f.to_u64()
+        m[i] = blend(steps[a], steps[a + 1], f - a.to_f32())
+        if look.front >= 0.0 { h[i] = pack(glow(i.to_f32() / 255.0)) }
+    }
+    Inkwell { bg, ink, hot: pack(pal.hot), rim: if pal.light { ink } else { steps[13] }, char: 4278650900u32, edge: e, metal: m, heat: h }
+}
+
+/// `f` of the way from pixel `a` to pixel `b`, two channels at a time.
+@inline
+@overflow(wrap)
+priv fn blend(a: u32, b: u32, f: f32) -> u32 {
+    let t = (ui.clamp01(f) * 256.0).to_u32()
+    let rb = a & 16711935u32
+    let g = a & 65280u32
+    let rb2 = (rb + ((((b & 16711935u32) - rb) * t) >> 8)) & 16711935u32
+    let g2 = (g + ((((b & 65280u32) - g) * t) >> 8)) & 65280u32
+    rb2 | g2 | 4278190080u32
+}
+
+priv fn grid_at(g: [f32], w: u64, h: u64, x: f32, y: f32) -> f32 {
+    if w < 2 || h < 2 { return 0.0 }
+    let a = std.num.clamp<f32>(x * 0.5, 0.0, w.to_f32() - 1.01)
+    let b = std.num.clamp<f32>(y * 0.5, 0.0, h.to_f32() - 1.01)
+    let i = a.to_u64()
+    let j = b.to_u64()
+    let c = j * w + i
+    lerp(lerp(g[c], g[c + 1], a - i.to_f32()), lerp(g[c + w], g[c + w + 1], a - i.to_f32()), b - j.to_f32())
+}
+
+/// Paints the tile: block by block, skipping what is plainly inside or out.
+priv fn Tile.shade(mut t: Tile, v: View, look: Look, ink: Inkwell, times: [f32], tw: u64, th: u64) {
+    let z = v.z
+    let wide = CELLS * z
+    if !(look.line is .Solid) && !t.sloped && !t.bare { t.slope(v.k); t.sloped = true }
+    if t.px.len() != wide * wide * 4 { t.px = Vec.filled<u8>(wide * wide * 4, 255u8) }
+    let step = 4 * z
+    let zf = z.to_f32()
+    let liquid = look.line is .Liquid
+    let timed = look.grown < 1.0 || look.charge > 0.0 || look.front >= 0.0
+    let plain = look.line is .Solid && !timed && look.breath == 0.0
+    let left = (t.x * CELLS).to_f32()
+    let top = (t.y * CELLS).to_f32()
+    let clock = look.clock
+    let beat = clock * 0.42
+    let pulse = (beat - std.f32.floor(beat)) * 1.7 - 0.3
+    let page = std.mem.replace(mut t.px, [])
+    let out: [u8] = page.items.slice_mut(0, page.len())
+    // Reflection and sway at every block corner, shared by the blocks around it.
+    let wave: [f32; 1089] = [0.0; 1089]
+    let driftx: [f32; 33] = [0.0; 33]
+    if liquid && !t.bare {
+        let bend: [f32; 33] = [0.0; 33]
+        for i in 0..33u64 {
+            let ux = (left + (i * 4).to_f32() - v.x) / v.k
+            let uy = (top + (i * 4).to_f32() - v.y) / v.k
+            bend[i] = 1.7 * std.f32.sin(ux * 5.0 + clock * 0.7)
+            driftx[i] = 0.0 - v.k * (0.0042 * std.f32.sin(uy * 13.0 + clock * 1.6) + 0.0022 * std.f32.sin(uy * 29.0 - clock * 2.3))
+        }
+        for j in 0..33u64 {
+            // Rows far from the body are never read.
+            let near = false
+            for i in 0..BLOCKS { if t.lo[std.num.min<u64>(j, 31) * BLOCKS + i] <= 2.5 || t.lo[(if j > 0 { j - 1 } else { 0 }) * BLOCKS + i] <= 2.5 { near = true; break } }
+            if !near { continue }
+            let uy = (top + (j * 4).to_f32() - v.y) / v.k
+            for i in 0..33u64 {
+                let ux = (left + (i * 4).to_f32() - v.x) / v.k
+                wave[j * 33 + i] = 0.24 * std.f32.sin(uy * 8.5 - clock * 1.9 + bend[i]) + 0.15 * std.f32.sin(ux * 11.0 + uy * 4.0 + clock * 1.3)
+            }
+        }
+    }
+    let quiet = liquid && !timed && look.breath == 0.0
+    for bj in 0..BLOCKS { for bi in 0..BLOCKS {
+        let b = bj * BLOCKS + bi
+        let at = (bj * step * wide + bi * step) * 4
+        if t.bare || t.lo[b] > 2.5 {
+            flat(mut out, at, wide, step, ink.bg)
+            continue
+        }
+        if plain && t.hi[b] < -1.5 {
+            flat(mut out, at, wide, step, ink.ink)
+            continue
+        }
+        if look.line is .Outline && !timed && t.hi[b] < -4.0 {
+            flat(mut out, at, wide, step, ink.bg)
+            continue
+        }
+        if (plain || (look.line is .Outline && !timed)) && z == 2 {
+            t.brim(mut out, at, wide, bi, bj, ink, look.line is .Outline)
+            continue
+        }
+        if quiet && z == 2 {
+            t.gleam(mut out, at, wide, bi, bj, ink, wave[bj * 33 + bi], wave[bj * 33 + bi + 1], wave[bj * 33 + 33 + bi], wave[bj * 33 + 34 + bi], driftx[bj], driftx[bj + 1], t.hi[b] >= -3.6)
+            continue
+        }
+        // Slow things are worked out at the block's corners and slid between them.
+        let s: [f32; 4] = [0.0; 4]
+        let mx: [f32; 4] = [0.0; 4]
+        let my: [f32; 4] = [0.0; 4]
+        let tm: [f32; 4] = [0.0; 4]
+        for q in 0..4u64 {
+            let x = left + (bi * 4 + (q % 2) * 4).to_f32()
+            let y = top + (bj * 4 + (q / 2) * 4).to_f32()
+            let ux = (x - v.x) / v.k
+            let uy = (y - v.y) / v.k
+            if liquid {
+                let gx = bi + q % 2
+                let gy = bj + q / 2
+                s[q] = wave[gy * 33 + gx]
+                mx[q] = driftx[gy]
+            }
+            mx[q] -= (x - v.x) * look.breath
+            my[q] -= (y - v.y) * look.breath
+            if look.front >= 0.0 { tm[q] = catches(ux, uy, grid_at(times, tw, th, x, y)) } else if timed { tm[q] = grid_at(times, tw, th, x, y) }
+        }
+        let inv = 1.0 / step.to_f32()
+        for py in 0..step {
+            let fy = (py.to_f32() + 0.5) * inv
+            let o = at + py * wide * 4
+            for px in 0..step {
+                let fx = (px.to_f32() + 0.5) * inv
+                let w3 = fx * fy
+                let w1 = fx - w3
+                let w2 = fy - w3
+                let w0 = 1.0 - fx - w2
+                let x = (bi * 4 + PAD).to_f32() + fx * 4.0 + mx[0] * w0 + mx[1] * w1 + mx[2] * w2 + mx[3] * w3
+                let y = (bj * 4 + PAD).to_f32() + fy * 4.0 + my[0] * w0 + my[1] * w1 + my[2] * w2 + my[3] * w3
+                let ix = std.num.clamp<f32>(x, 1.0, 141.0)
+                let iy = std.num.clamp<f32>(y, 1.0, 141.0)
+                let i = ix.to_u64()
+                let j = iy.to_u64()
+                let ax = ix - i.to_f32()
+                let ay = iy - j.to_f32()
+                let c = j * SIDE + i
+                let d = lerp(lerp(t.d[c], t.d[c + 1], ax), lerp(t.d[c + SIDE], t.d[c + SIDE + 1], ax), ay)
+                let body = ui.clamp01(0.5 - d * zf)
+                let tone = ink.bg
+                if body > 0.0 || (d < 2.5 && !(look.line is .Solid)) {
+                    let when = tm[0] * w0 + tm[1] * w1 + tm[2] * w2 + tm[3] * w3
+                    if look.grown < 1.0 { body = body * ui.clamp01((look.grown - when) * 60.0 + 1.0) }
+                    let fill = ink.ink
+                    if !(look.line is .Solid) {
+                        let q = lerp(lerp(t.lean[c], t.lean[c + 1], ax), lerp(t.lean[c + SIDE], t.lean[c + SIDE + 1], ax), ay)
+                        let shown = if look.grown < 1.0 { ui.clamp01((look.grown - when) * 60.0 + 1.0) } else { 1.0 }
+                        if liquid {
+                            let r = q + s[0] * w0 + s[1] * w1 + s[2] * w2 + s[3] * w3
+                            fill = ink.metal[((std.num.clamp<f32>(r, -1.0, 1.0) + 1.0) * 127.5).to_u64()]
+                            let line = ui.clamp01(0.5 + (0.7 - std.f32.abs(d + 0.2)) * zf) * shown
+                            fill = blend(fill, ink.rim, line)
+                            body = std.f32.max(body, line)
+                        } else {
+                            // A hand leans on the underside of a line.
+                            let half = 0.68 + 0.55 * std.f32.max(q, 0.0)
+                            body = ui.clamp01(0.5 + (half - std.f32.abs(d)) * zf) * shown
+                        }
+                    }
+                    if look.charge > 0.0 {
+                        let e = when - pulse
+                        fill = blend(fill, ink.hot, look.charge * (0.04 + 0.90 * ui.clamp01(1.0 - e * e * 48.0)))
+                    }
+                    if look.front >= 0.0 {
+                        let left = when - look.front
+                        if left <= 0.0 { body = 0.0 } else if left < 0.11 {
+                            let h = 1.0 - left / 0.11
+                            fill = blend(fill, ink.char, ramp(h, 0.0, 0.45))
+                            if h > 0.45 { fill = blend(fill, ink.heat[((h - 0.45) / 0.55 * 255.0).to_u64()], ramp(h, 0.45, 0.65)) }
+                        }
+                    }
+                    tone = blend(ink.bg, fill, body)
+                }
+                put(mut out, o + px * 4, tone)
+            }
+        }
+    } }
+    t.px = move page
+}
+
+@inline
+priv fn put(mut out: [u8], at: u64, c: u32) {
+    out[at] = (c & 255u32).to_u8()
+    out[at + 1] = ((c >> 8) & 255u32).to_u8()
+    out[at + 2] = ((c >> 16) & 255u32).to_u8()
+}
+
+/// Where the pixels of a block's row fall between cells: two pixels to a cell, so every other pixel
+/// shares one offset, and four can be read at once.
+@derive(Copy)
+struct Comb { n0: u64, n1: u64, f0: f32, f1: f32 }
+
+@inline
+priv fn Comb.at(x: f32) -> Comb {
+    let a = x + 0.25
+    let b = x + 0.75
+    let i = a.to_u64()
+    let j = b.to_u64()
+    Comb { n0: i, n1: j, f0: a - i.to_f32(), f1: b - j.to_f32() }
+}
+
+/// Reads eight pixels of `g` along a row: `lo` holds pixels 0, 2, 4, 6 and `hi` 1, 3, 5, 7.
+@inline
+priv fn comb_read(g: [f32], row: u64, ay: f32, c: Comb) -> (simd<f32, 4>, simd<f32, 4>) {
+    (mix4(g, row + c.n0, c.f0, ay), mix4(g, row + c.n1, c.f1, ay))
+}
+
+@inline
+priv fn mix4(g: [f32], at: u64, fx: f32, fy: f32) -> simd<f32, 4> {
+    let a = std.simd.f32x4.load_slice(g, at)
+    let b = std.simd.f32x4.load_slice(g, at + 1)
+    let e = std.simd.f32x4.load_slice(g, at + SIDE)
+    let h = std.simd.f32x4.load_slice(g, at + SIDE + 1)
+    let x = std.simd.f32x4.splat(fx)
+    let top = std.simd.f32x4.fma(std.simd.f32x4.sub(b, a), x, a)
+    let low = std.simd.f32x4.fma(std.simd.f32x4.sub(h, e), x, e)
+    std.simd.f32x4.fma(std.simd.f32x4.sub(low, top), std.simd.f32x4.splat(fy), top)
+}
+
+/// Paints a block that is plain ink or plain outline, from its distance alone.
+@inline
+priv fn Tile.brim(t: Tile, mut out: [u8], at: u64, wide: u64, bi: u64, bj: u64, ink: Inkwell, line: bool) {
+    let g: [f32] = t.d.view_of()
+    let tip: [f32] = t.lean.view_of()
+    let none = std.simd.f32x4.splat(0.0)
+    let c = Comb.at((bi * 4 + PAD).to_f32())
+    let half = std.simd.f32x4.splat(128.5)
+    let gain = std.simd.f32x4.splat(-512.0)
+    for py in 0..8u64 {
+        let y = py.to_f32() * 0.5 + 0.25
+        let j = y.to_u64()
+        let row = (bj * 4 + PAD + j) * SIDE
+        let (a, b) = comb_read(g, row, y - j.to_f32(), c)
+        if line {
+            // A hand leans on the underside of a line: |d| less half the stroke's width is an edge too.
+            let (qa, qb) = comb_read(tip, row, y - j.to_f32(), c)
+            let thin = std.simd.f32x4.splat(-0.68)
+            let lean = std.simd.f32x4.splat(-0.55)
+            a = std.simd.f32x4.add(std.simd.f32x4.abs(a), std.simd.f32x4.fma(std.simd.f32x4.max(qa, none), lean, thin))
+            b = std.simd.f32x4.add(std.simd.f32x4.abs(b), std.simd.f32x4.fma(std.simd.f32x4.max(qb, none), lean, thin))
+        }
+        let p = std.simd.u32x4.to_array(std.simd.f32x4.to_u32(std.simd.f32x4.clamp(std.simd.f32x4.fma(a, gain, half), 0.0, 256.0)))
+        let q = std.simd.u32x4.to_array(std.simd.f32x4.to_u32(std.simd.f32x4.clamp(std.simd.f32x4.fma(b, gain, half), 0.0, 256.0)))
+        let o = at + py * wide * 4
+        std.simd.u32x4.store(std.simd.u32x4.from_array([ink.edge[p[0].to_u64()], ink.edge[q[0].to_u64()], ink.edge[p[1].to_u64()], ink.edge[q[1].to_u64()]]), mut out, o)
+        std.simd.u32x4.store(std.simd.u32x4.from_array([ink.edge[p[2].to_u64()], ink.edge[q[2].to_u64()], ink.edge[p[3].to_u64()], ink.edge[q[3].to_u64()]]), mut out, o + 16)
+    }
+}
+
+/// Paints a block of finished metal, with nothing growing or burning: `rim` when the edge runs through
+/// it, otherwise the reflection is all there is.
+@inline
+priv fn Tile.gleam(t: Tile, mut out: [u8], at: u64, wide: u64, bi: u64, bj: u64, ink: Inkwell, s0: f32, s1: f32, s2: f32, s3: f32, m0: f32, m1: f32, rim: bool) {
+    let g: [f32] = t.lean.view_of()
+    let field: [f32] = t.d.view_of()
+    let even = std.simd.f32x4.from_array([0.5, 2.5, 4.5, 6.5])
+    let odd = std.simd.f32x4.from_array([1.5, 3.5, 5.5, 7.5])
+    let scale = std.simd.f32x4.splat(127.5)
+    for py in 0..8u64 {
+        let y = py.to_f32() * 0.5 + 0.25
+        let j = y.to_u64()
+        let row = (bj * 4 + PAD + j) * SIDE
+        let c = Comb.at((bi * 4 + PAD).to_f32() + lerp(m0, m1, y * 0.25))
+        let (a, b) = comb_read(g, row, y - j.to_f32(), c)
+        let left = lerp(s0, s2, y * 0.25)
+        let rise = std.simd.f32x4.splat((lerp(s1, s3, y * 0.25) - left) * 0.125)
+        let base = std.simd.f32x4.splat(left + 1.0)
+        let p = std.simd.u32x4.to_array(std.simd.f32x4.to_u32(std.simd.f32x4.clamp(std.simd.f32x4.mul(std.simd.f32x4.add(a, std.simd.f32x4.fma(even, rise, base)), scale), 0.0, 255.0)))
+        let q = std.simd.u32x4.to_array(std.simd.f32x4.to_u32(std.simd.f32x4.clamp(std.simd.f32x4.mul(std.simd.f32x4.add(b, std.simd.f32x4.fma(odd, rise, base)), scale), 0.0, 255.0)))
+        let o = at + py * wide * 4
+        let tone: [u32; 8] = [ink.metal[p[0].to_u64()], ink.metal[q[0].to_u64()], ink.metal[p[1].to_u64()], ink.metal[q[1].to_u64()], ink.metal[p[2].to_u64()], ink.metal[q[2].to_u64()], ink.metal[p[3].to_u64()], ink.metal[q[3].to_u64()]]
+        if rim {
+            let (da, db) = comb_read(field, row, y - j.to_f32(), c)
+            let u = std.simd.f32x4.to_array(da)
+            let w = std.simd.f32x4.to_array(db)
+            for k in 0..8u64 {
+                let d = if k % 2 == 0 { u[k / 2] } else { w[k / 2] }
+                let line = ui.clamp01(1.9 - 2.0 * std.f32.abs(d + 0.2))
+                let body = ui.clamp01(0.5 - 2.0 * d)
+                tone[k] = blend(ink.bg, blend(tone[k], ink.rim, line), if line > body { line } else { body })
+            }
+        }
+        std.simd.u32x4.store(std.simd.u32x4.from_array([tone[0], tone[1], tone[2], tone[3]]), mut out, o)
+        std.simd.u32x4.store(std.simd.u32x4.from_array([tone[4], tone[5], tone[6], tone[7]]), mut out, o + 16)
+    }
+}
+
+priv fn flat(mut out: [u8], at: u64, wide: u64, step: u64, c: u32) {
+    let v = std.simd.u32x4.splat(c)
+    for y in 0..step {
+        let o = at + y * wide * 4
+        let x: u64 = 0
+        while x < step { std.simd.u32x4.store(v, mut out, o + x * 4); x += 4 }
+    }
+}
+
+/// Runs ink through the whole body from where it starts, on a grid of 2 points, and lets the last
+/// value spill past the edge so tips read cleanly.
+priv fn Board.run_ink(mut b: Board) {
+    let w = b.nx * CELLS / 2 + 1
+    let h = b.ny * CELLS / 2 + 1
+    let inside = Vec.filled<bool>(w * h, false)
+    for t in b.tiles {
+        if t.bare || t.d.len() != AREA { continue }
+        for j in 0..CELLS / 2 { for i in 0..CELLS / 2 {
+            if t.d[(PAD + j * 2) * SIDE + PAD + i * 2] < 0.6 { inside[(t.y * CELLS / 2 + j) * w + t.x * CELLS / 2 + i] = true }
+        } }
+    }
+    // It starts at the inside point nearest the top of the axis.
+    let start = w * h
+    let near: f32 = 1.0e12
+    let sx = b.view.x * 0.5
+    let sy = (b.view.y - b.view.k * 0.9) * 0.5
+    for j in 1..h - 1 { for i in 1..w - 1 {
+        if !inside[j * w + i] { continue }
+        let x = i.to_f32() - sx
+        let y = j.to_f32() - sy
+        let e = x * x * 3.0 + y * y
+        if e < near { near = e; start = j * w + i }
+    } }
+    let none: u32 = 4294967295u32
+    let steps = Vec.filled<u32>(w * h, none)
+    let queue: Vec<u64> = []
+    if start < w * h { steps[start] = 0u32; queue.push(start) }
+    let most: u32 = 1u32
+    for pass in 0..2u64 {
+        let at: u64 = 0
+        while at < queue.len() {
+            let c = queue[at]
+            at += 1
+            let i = c % w
+            if i == 0 || i + 1 == w || c < w || c + w >= w * h { continue }
+            for o in [c - 1, c + 1, c - w, c + w] {
+                if steps[o] == none && (pass == 1 || inside[o]) {
+                    steps[o] = steps[c] + 1u32
+                    if inside[o] { most = std.num.max<u32>(most, steps[o]) }
+                    queue.push(o)
+                }
+            }
+        }
+        // Second time round everything not yet reached takes its value from the nearest flesh.
+    }
+    b.times.clear()
+    for s in steps { b.times.push(if s == none { 1.0 } else { std.f32.min(s.to_f32() / most.to_f32(), 1.0) }) }
+    b.tw = w
+    b.th = h
+    b.timed = true
+}
+
+/// Every bit of the poured body, as fuel for a fire.
+pub fn Board.fuel(mut b: Board) -> Vec<Fuel> {
+    if !b.timed { b.run_ink() }
+    let v = b.view
+    let out: Vec<Fuel> = []
+    for t in b.tiles {
+        if t.bare || t.d.len() != AREA { continue }
+        for j in 0..CELLS / 2 { for i in 0..CELLS / 2 {
+            if t.d[(PAD + j * 2) * SIDE + PAD + i * 2] >= 0.3 { continue }
+            let px = (t.x * CELLS + i * 2).to_f32()
+            let py = (t.y * CELLS + j * 2).to_f32()
+            let x = (px - v.x) / v.k
+            let y = (py - v.y) / v.k
+            out.push(Fuel { x, y, at: catches(x, y, grid_at(b.times.view_of(), b.tw, b.th, px, py)) })
+        } }
+    }
+    out
+}
+
+/// Sends the tiles that changed to the screen.
+pub fn Board.send(mut b: Board, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
+    let any = false
+    let wide = CELLS * b.view.z
+    for i in 0..b.tiles.len() {
+        if b.tiles[i].sent { continue }
+        b.tiles[i].sent = true
+        any = true
+        let id = sh.replace_image(b.tiles[i].image, b.tiles[i].px.view_of(), wide, wide)
+        if !id.is_none() { b.tiles[i].image = id }
+    }
+    any
+}
+
+/// Lays the tiles out as pictures.
+pub fn Board.show(b: Board, mut v: ui.View<Msg>) {
+    let side = CELLS.to_f32()
+    v.col("board", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        for y in 0..b.ny {
+            v.row_ix(y, ui.Box { w: .Hug, h: .Fixed { pt: side } }) { mut v =>
+                for x in 0..b.nx {
+                    let t = b.tiles[y * b.nx + x].image
+                    if t.is_none() { v.spacer("t${x}", .Fixed { pt: side }, .Fixed { pt: side }) } else { v.image("t${x}", ui.Size { w: side, h: side }, t) }
+                }
+            }
+        }
+    }
+}
+
+/// How much of the board is body, by pixels; for tests.
+pub fn Board.covered(b: Board) -> u64 {
+    let n: u64 = 0
+    for t in b.tiles { if !t.bare && t.d.len() == AREA { for j in PAD..PAD + CELLS { for i in PAD..PAD + CELLS { if t.d[j * SIDE + i] < 0.0 { n += 1 } } } } }
+    n
+}

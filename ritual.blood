@@ -1,0 +1,115 @@
+/// The old way to make a sigil: write what you want, strike the vowels and the repeats, trace what
+/// is left across a wheel of letters, and let the trace become the mark.
+namespace sigil
+
+/// One letter of the intention: `kept` survives the strike. `ix` is 0 for A.
+@derive(Copy, Eq, Show)
+pub struct Glyph { ix: u64, kept: bool }
+
+priv fn is_vowel(ix: u64) -> bool { ix == 0 || ix == 4 || ix == 8 || ix == 14 || ix == 20 }
+
+/// The letters of `text`, each marked kept or struck. A text with only vowels keeps their firsts.
+pub fn strike(text: str) -> Vec<Glyph> {
+    let out: Vec<Glyph> = []
+    let consonants = false
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let ix: u64 = if c >= 'a' && c <= 'z' { (c - 'a').to_u64() } else if c >= 'A' && c <= 'Z' { (c - 'A').to_u64() } else { continue }
+        if !is_vowel(ix) { consonants = true }
+        out.push(Glyph { ix, kept: true })
+    }
+    for i in 0..out.len() {
+        let ix = out[i].ix
+        let seen = false
+        for j in 0..i { if out[j].ix == ix { seen = true } }
+        out[i].kept = !seen && !(consonants && is_vowel(ix))
+    }
+    out
+}
+
+/// The surviving letters, in order.
+pub fn survivors(glyphs: Vec<Glyph>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for g in glyphs { if g.kept { out.push(g.ix) } }
+    out
+}
+
+const RINGS: [(u64, f32); 3] = [(3, 0.24), (8, 0.54), (15, 0.86)]
+
+/// Where letter `ix` sits on the wheel: A to C inside, D to K between, L to Z outside.
+pub fn wheel_at(ix: u64) -> P {
+    let at = ix
+    for r in 0..3u64 {
+        let (n, rad) = RINGS[r]
+        if at < n || r == 2 {
+            let a = std.f32.TAU * (at.to_f32() + 0.5 * (r % 2).to_f32()) / n.to_f32() - std.f32.HALF_PI
+            return P { x: std.f32.cos(a) * rad, y: std.f32.sin(a) * rad }
+        }
+        at -= n
+    }
+    P { x: 0.0, y: 0.0 }
+}
+
+/// The same intention always gives the same seed, whatever its case or spacing.
+pub fn word_seed(glyphs: Vec<Glyph>) -> u64 {
+    let h: u64 = 7
+    for g in glyphs { h = scramble(h ^ (g.ix + 1)) }
+    h
+}
+
+/// The settings a new intention is bound with.
+pub fn word_cfg(glyphs: Vec<Glyph>) -> Cfg {
+    let seed = word_seed(glyphs)
+    Cfg { form: .Blank, seed, detail: seed, growth: 0.62, thorns: 0.62, curl: 0.42, weight: 0.5, chaos: 0.4, sym: 11 }
+}
+
+/// Grows the trace of `glyphs` into a sigil, before symmetry.
+pub fn bind(glyphs: Vec<Glyph>, cfg: Cfg) -> Work {
+    let keep = survivors(glyphs)
+    let g = Gen.new(cfg)
+    if keep.is_empty() { return move g.w }
+    let stops: Vec<P> = []
+    for ix in keep {
+        let p = wheel_at(ix)
+        stops.push(P { x: p.x * 0.66, y: p.y * 0.92 })
+    }
+    // One letter still needs a line to walk.
+    if stops.len() == 1 { stops.push(P { x: 0.0, y: 0.0 }) }
+    // Between letters the line bows, first one way and then the other.
+    let ctl: Vec<P> = [stops[0]]
+    for i in 1..stops.len() {
+        let a = stops[i - 1]
+        let b = stops[i]
+        let bow = (if i % 2 == 0 { 0.17 } else { -0.17 }) * g.r.range(0.7, 1.3)
+        ctl.push(P { x: (a.x + b.x) * 0.5 - (b.y - a.y) * bow, y: (a.y + b.y) * 0.5 + (b.x - a.x) * bow })
+        ctl.push(b)
+    }
+
+    let ax = g.through([P { x: 0.0, y: -1.10 }, P { x: 0.0, y: 0.0 }, P { x: 0.0, y: 1.20 }], 0.020, .Moon, 0.0, 0.4)
+    g.solo(ax)
+    let trace = g.through(ctl.view_of(), 0.024, .Rope, 0.0, 0.62)
+    g.dress(trace, 0.06, 0.94, 2 + (keep.len().to_f32() * 2.4 * cfg.growth).to_u64(), .Both, 0.24)
+    // Every letter opens a hole in the line, and the line grows a claw where it turned.
+    for i in 0..stops.len() {
+        let p = stops[i]
+        let from = if i == 0 { ctl[1] } else { ctl[i * 2 - 1] }
+        let into = std.f32.atan2(p.y - from.y, p.x - from.x)
+        let t = 0.62 * i.to_f32() / stops.len().to_f32()
+        let r = g.r.range(0.060, 0.095)
+        g.cell(P { x: p.x + std.f32.cos(into) * r * 0.9, y: p.y + std.f32.sin(into) * r * 0.9 }, r, r * 1.15, into + std.f32.PI, 0.017, t)
+        let _ = g.thorn(p, into, if i % 2 == 0 { 1.0 } else { -1.0 }, 0.42, 0.022, t)
+    }
+    // Horns thrown out of the axis behind the trace, fewer for longer words.
+    let horns = std.num.max<u64>(6 - std.num.min<u64>(keep.len() / 3, 3), 3)
+    for i in 0..horns {
+        let f = i.to_f32() / (horns - 1).to_f32()
+        let up: f32 = if f < 0.5 { -1.0 } else { 1.0 }
+        let t = 0.5 + 0.08 * i.to_f32()
+        let b = g.sweep(Sweep {
+            from: P { x: 0.0, y: lerp(-0.60, 0.60, f) }, head: lerp(-0.85, 0.85, f) + g.r.jit(0.3), len: g.r.range(0.75, 1.05)
+            k0: 0.0 - up * g.r.range(0.5, 1.4), k1: up * g.r.range(2.4, 4.2), pow: 1.1, w: 0.030, t0: t, t1: t + 0.4
+        })
+        g.dress(b, 0.15, 0.8, 2 + (cfg.growth * 3.0).to_u64(), if up > 0.0 { .Left } else { .Right }, 0.25)
+    }
+    move g.w
+}

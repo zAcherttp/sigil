@@ -1,0 +1,56 @@
+/// The little pictures on the buttons. Each is the thing itself, grown by the same code as the art,
+/// so what a button shows is what the hand will get.
+namespace sigil
+
+/// What one button shows and how: the art, its line, its size, and points per sigil unit.
+pub struct Sample { art: Design, line: Line = .Solid, w: f32, h: f32, k: f32, stale: bool = true }
+
+/// Where each kind of sample starts in `State.samples`.
+pub const AT_TOOL: u64 = 0
+pub const AT_GROW: u64 = 6
+pub const AT_LINE: u64 = 11
+pub const AT_SKIN: u64 = 14
+pub const AT_MIRROR: u64 = 19
+pub const AT_TURN: u64 = 22
+pub const SAMPLES: u64 = 28
+
+pub const TOOL_W: f32 = 46.0
+pub const PIC_H: f32 = 50.0
+
+priv fn wave(from: f32, to: f32, high: f32) -> Vec<P> {
+    let out: Vec<P> = []
+    for i in 0..24u64 { let u = i.to_f32() / 23.0; out.push(P { x: lerp(from, to, u), y: high * std.f32.sin(u * std.f32.TAU) }) }
+    move out
+}
+
+priv fn one(tool: Tool, grower: Grower, size: f32, move pts: Vec<P>) -> Mark { Mark { tool, grower, size, pts: move pts } }
+
+/// Makes sample `i` for the sliders as they stand in `cfg`.
+pub fn make_sample(i: u64, cfg: Cfg, grow_w: f32) -> Sample {
+    let still = Cfg { form: .Blank, seed: 4, detail: 4, sym: 10, growth: 0.5, thorns: 0.6, curl: 0.4, weight: 0.8, flow: 0.4 }
+    if i < AT_GROW {
+        let marks: Vec<Mark> = match i {
+            0 => [one(.Spine, .Horns, 0.62, wave(-0.62, 0.62, 0.14))]
+            1 => [one(.Blade, .Wire, 3.0, wave(-0.80, 0.80, 0.20))]
+            2 => [one(.Eye, .Wire, 1.6, [P { x: 0.0, y: 0.0 }, P { x: 0.36, y: 0.10 }])]
+            3 => [one(.Blade, .Wire, 4.4, wave(-0.80, 0.80, 0.06)), one(.Cut, .Wire, 3.4, [P { x: 0.16, y: -0.5 }, P { x: -0.16, y: 0.5 }])]
+            4 => [one(.Blade, .Wire, 3.0, wave(-0.80, 0.80, 0.0)), one(.Pull, .Wire, 1.0, [P { x: 0.0, y: 0.1 }, P { x: 0.0, y: -0.42 }])]
+            _ => [one(.Blade, .Wire, 2.4, [P { x: -0.45, y: -0.42 }, P { x: 0.0, y: 0.02 }, P { x: 0.45, y: 0.42 }]), one(.Blade, .Wire, 2.4, [P { x: 0.45, y: -0.42 }, P { x: 0.0, y: -0.02 }, P { x: -0.45, y: 0.42 }])]
+        }
+        return Sample { art: build(still, [], marks), w: TOOL_W, h: PIC_H, k: 24.0 }
+    }
+    if i < AT_LINE {
+        // These follow the sliders, so a button always shows what the next stroke will be.
+        let far = grow_w * 0.5 / 38.0 - 0.22
+        return Sample { art: build(Cfg { form: .Blank, sym: 10, ..cfg }, [], [one(.Spine, GROWERS[i - AT_GROW], 0.80, wave(0.0 - far, far, 0.08))]), w: grow_w, h: PIC_H, k: 38.0 }
+    }
+    if i < AT_MIRROR {
+        // One link and one flame: enough body for the metal to run on, and enough edge to see it.
+        let art = build(Cfg { growth: 0.1, thorns: 0.7, weight: 1.0, ..still }, [], [one(.Eye, .Wire, 2.2, [P { x: -0.14, y: 0.02 }, P { x: 0.10, y: 0.10 }]), one(.Blade, .Wire, 2.4, [P { x: 0.02, y: -0.16 }, P { x: 0.30, y: -0.28 }, P { x: 0.62, y: 0.02 }, P { x: 0.72, y: 0.36 }]), one(.Blade, .Wire, 2.0, [P { x: -0.30, y: 0.16 }, P { x: -0.52, y: 0.30 }, P { x: -0.74, y: 0.10 }, P { x: -0.78, y: -0.28 }])])
+        return if i < AT_SKIN { Sample { art: move art, line: LINES[i - AT_LINE], w: 80.0, h: 56.0, k: 46.0 } } else { Sample { art: move art, w: 46.0, h: 46.0, k: 27.0 } }
+    }
+    let sym = if i < AT_TURN { 10 + (i - AT_MIRROR) } else { TURNS[i - AT_TURN] * 10 }
+    let bit = one(.Spine, .Horns, 0.75, if sym == 10 { [P { x: 0.25, y: -0.75 }, P { x: -0.15, y: -0.1 }, P { x: 0.1, y: 0.7 }] } else if sym == 11 { [P { x: 0.20, y: -0.82 }, P { x: 0.62, y: -0.25 }, P { x: 0.34, y: 0.25 }, P { x: 0.06, y: 0.75 }] } else { [P { x: 0.30, y: -0.82 }, P { x: 0.40, y: -0.45 }, P { x: 0.10, y: -0.12 }] })
+    let w: f32 = if i < AT_TURN { 80.0 } else { 38.0 }
+    Sample { art: build(Cfg { sym, growth: 0.2, ..still }, [], [move bit]), w, h: if i < AT_TURN { 46.0 } else { 38.0 }, k: if i < AT_TURN { 22.0 } else { 17.0 } }
+}

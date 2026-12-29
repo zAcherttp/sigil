@@ -1,0 +1,208 @@
+/// `sigil` opens the forge. `sigil --svg out.svg` cuts one without a window.
+namespace sigil
+
+/// Asks the system to run the calling thread ahead of background work.
+shareable extern service Pace {
+    fn set(class: u32, relative: i32) -> i32 = "pthread_set_qos_class_self_np"
+}
+/// macOS's class for threads a hand is waiting on.
+const USER_INTERACTIVE: u32 = 33u32
+
+/// Puts this thread and every worker in the class for live interaction, so builds and renders
+/// elsewhere on the machine do not make the pen lag.
+priv fn hurry() needs { Pace, std.tasks.Tasks } {
+    let _ = Pace.set(USER_INTERACTIVE, 0)
+    std.tasks.parallel_for(std.tasks.Tasks.width()) { _ =>
+        let _ = Pace.set(USER_INTERACTIVE, 0)
+        // Long enough that every worker has to take one of these.
+        let until = std.perf.now_ns() + 2000000
+        while std.perf.now_ns() < until {}
+    }
+}
+
+/// What the command line asked for.
+struct Opts { cfg: Cfg, line: Line = .Solid, skin: Skin = .Skin, word: str = "", at: str = "", draw: u64 = 0, after: f32 = 0.0, trace: bool = false, svg: str = "", tab: Tab = .Design, tall: f32 = 150.0, mend: bool = false, size: f32 = 1.0 }
+
+priv fn unit_of(text: str) -> f32 { ui.clamp01((std.num.parse_f64(text) ?? 0.5).to_f32()) }
+
+priv fn read_opts(args: Vec<str>) -> Opts {
+    let o = Opts { cfg: Cfg { seed: 7, detail: 3 } }
+    for i in 1..std.num.max<u64>(args.len(), 1) {
+        let x = args[i]
+        match args[i - 1] {
+            "--form" => for q in 0..FORMS.len() {
+                if std.text.eq_ignore_ascii_case(FORM_NAMES[q], x) { o.cfg.form = FORMS[q]; o.cfg.sym = home_sym(FORMS[q]) }
+            }
+            "--seed" => { o.cfg.seed = (std.num.parse_u64(x) ?? 7); o.cfg.detail = o.cfg.seed }
+            "--mirror" => o.cfg.sym = o.cfg.sym / 10 * 10 + std.num.min<u64>(std.num.parse_u64(x) ?? 0, 2)
+            "--turn" => o.cfg.sym = std.num.clamp<u64>(std.num.parse_u64(x) ?? 1, 1, 12) * 10 + o.cfg.sym % 10
+            "--draw" => o.draw = (std.num.parse_u64(x) ?? 0) + 1
+            "--growth" => o.cfg.growth = unit_of(x)
+            "--thorns" => o.cfg.thorns = unit_of(x)
+            "--curl" => o.cfg.curl = unit_of(x)
+            "--weight" => o.cfg.weight = unit_of(x)
+            "--flow" => o.cfg.flow = unit_of(x)
+            "--chaos" => o.cfg.chaos = unit_of(x)
+            "--line" => o.line = match x { "outline" => .Outline, "liquid" => .Liquid, _ => .Solid }
+            "--skin" => o.skin = match x { "paper" => .Paper, "void" => .Void, "stencil" => .Stencil, "blood" => .Blood, _ => .Skin }
+            "--word" => o.word = x.clone()
+            "--trace" => o.trace = x == "on"
+            "--tab" => o.tab = match x { "style" => .Style, "tattoo" => .Tattoo, _ => .Design }
+            "--tall" => o.tall = (std.num.parse_f64(x) ?? 150.0).to_f32()
+            "--size" => o.size = (std.num.parse_f64(x) ?? 100.0).to_f32() * 0.01
+            "--mend" => o.mend = x == "on"
+            "--after" => o.after = (std.num.parse_f64(x) ?? 0.0).to_f32()
+            "--at" => o.at = x.clone()
+            "--svg" => o.svg = x.clone()
+            _ => {}
+        }
+    }
+    move o
+}
+
+/// The state the window opens on. `--at` starts the ritual partway, for looking at one moment of it.
+priv fn opened(o: Opts) -> State {
+    let s = State.open(o.cfg)
+    s.line = o.line
+    s.skin = o.skin
+    s.size = o.size
+    let glyphs = strike(o.word)
+    if !glyphs.is_empty() && (o.at.is_empty() || o.at == "grown") {
+        s.cfg = word_cfg(glyphs)
+        s.word = move glyphs
+        s.regrow()
+    }
+    // `--draw N` puts one drawn spine of grower N on a blank stage, to look at it.
+    if o.draw > 0 {
+        s.grower = GROWERS[(o.draw - 1) % 5]
+        s.cfg.form = .Blank
+        s.cfg.sym = o.cfg.sym
+        s.rebuild()
+        for i in 0..30u64 {
+            let u = i.to_f32() / 29.0
+            s.pen.push(P { x: 0.12 + 0.50 * std.f32.sin(u * 3.6) + 0.1 * u, y: lerp(-0.86, -0.05, u) + (if o.cfg.sym % 10 == 2 { 0.0 } else { 0.75 * u }) })
+        }
+        let ui_off = on(mut s, .PenUp, ui.Cmds.new<Msg>())
+        let _ = ui_off.len()
+    }
+    s.tab = o.tab
+    s.fit.tall = o.tall
+    if o.at == "grown" {
+        s.grown = 1.0
+        if o.mend { let off = on(mut s, .Mend, ui.Cmds.new<Msg>()); let _ = off.len() }
+    } else if !o.at.is_empty() {
+        s.rite = Ritual { phase: .Ask, word: o.word.clone() }
+        if o.at != "ask" { s.rite.begin() }
+        match o.at {
+            "strike" => s.rite.t = 1.1
+            "trace" => { s.rite.go(.Trace); s.rite.t = 2.3 }
+            "rise" => { s.rite.go(.Rise); s.rite.t = 2.4 }
+            "charged" => { s.rite.go(.Charged); s.rite.t = 2.0; s.clock = 0.8 }
+            "burn" => s.rite.ignite()
+            _ => {}
+        }
+    }
+    move s
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, Pace } {
+        hurry()
+        let o = read_opts(std.os.args())
+        if o.at == "bench" { std.sys.Stdio.eprintln(bench_drawing(4, [o.line])); return 0u8 }
+        if o.at == "bench-long" { std.sys.Stdio.eprintln(bench_drawing(24, [o.line])); return 0u8 }
+        if o.at == "wordmark" || o.at == "divider" || o.at == "mark" {
+            // Ornaments with no ground, for logos and pages.
+            let d = if o.at == "wordmark" { wordmark() } else if o.at == "divider" { divider() } else { build(o.cfg, [], []) }
+            return try { std.sys.write_text(o.svg, to_mark_svg(d, 0.35, hex(o.skin.palette().ink)))?; 0u8 } catch {
+                std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Could not write ${o.svg}"); 1u8 }
+            }
+        }
+        if o.at == "check" {
+            // Prints what the tattoo check finds before and after a fix.
+            for form in FORMS {
+                if form is .Blank { continue }
+                let cfg = Cfg { form, sym: home_sym(form), ..o.cfg }
+                let d = build(cfg, [], [])
+                let fit = Fit { tall: o.tall }
+                let from = std.perf.now_ns()
+                let was = inspect(d, cfg.flow, fit)
+                let ms = (std.perf.now_ns() - from) / 1000000
+                let left = d.mend(cfg.flow, fit)
+                std.sys.Stdio.eprintln("${FORM_NAMES[form_ix(form)]}: thin ${was.count(false)}, gaps ${was.count(true)} in $ms ms; after the fix thin ${left.count(false)}, gaps ${left.count(true)}")
+                for f in left.flaws { std.sys.Stdio.eprintln("    ${if f.gap { "gap" } else { "thin" }} at ${two(f.p.x + 2.0)} ${two(f.p.y + 2.0)} reach ${two(f.r * 100.0)}") }
+            }
+            return 0u8
+        }
+        if !o.svg.is_empty() {
+            let glyphs = strike(o.word)
+            let cfg = if glyphs.is_empty() { o.cfg } else { word_cfg(glyphs) }
+            let d = build(cfg, glyphs, [])
+            return try { std.sys.write_text(o.svg, to_svg(d, cfg.flow, o.line, o.skin))?; 0u8 } catch {
+                std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Could not write ${o.svg}"); 1u8 }
+            }
+        }
+        let sh = ui.Window.open(1180.0, 850.0, "Sigil", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+        if !sh.is_open() { return 2u8 }
+        defer sh.close()
+        // A blackletter face for the title and the wheel, where the Mac has one.
+        if !sh.font(ui.FACE_USER, "Luminari", 0u8) { let _ = sh.font(ui.FACE_USER, "Baskerville", 0u8) }
+        let scene = ui.Scene.new<Msg>(1180.0, 850.0)
+        let s = opened(o)
+        run(mut sh, mut scene, mut s, o)
+        0u8
+    }
+}
+
+/// The frame loop. Events are taken in as they come but only change what is asked for; the art is
+/// worked on, sent and shown at most once per screen refresh, and not at all when nothing moves.
+priv fn run(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State, o: Opts) needs { ui.WindowHost, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } {
+    let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let text = ui.OutlineText {}
+    let last = std.perf.now_ns()
+    let size = ui.Size { w: 0.0, h: 0.0 }
+    // `--after` runs the clock ahead before the first frame.
+    let ahead = (o.after / FRAME).to_u64()
+    let first = true
+    let gaps: Vec<f32> = []
+    let work: Vec<f32> = []
+    let open = true
+    while open {
+        let now = std.perf.now_ns()
+        let since = (now - last).to_f32() / 1000000000.0
+        let vp = scene.draft.vp()
+        if vp != size { size = vp; s.repaint = true }
+        let busy = s.moving()
+        if first || (busy && since >= 0.0062) {
+            last = now
+            // A long pause must not make things jump.
+            gaps.push(since * 1000.0)
+            s.frame(std.f32.min(since, 0.05))
+            let px = sh.pixel_size()
+            let z = if px.is_empty() || vp.w < 1.0 { 2u64 } else { std.num.clamp<u64>((px.w.to_f32() / vp.w + 0.5).to_u64(), 1, 3) }
+            s.picture(vp, z)
+            if first { for _ in 0..ahead { s.frame(FRAME); s.picture(vp, z) } }
+            let _ = s.send(mut sh)
+            scene.invalidate()
+            first = false
+            work.push((std.perf.now_ns() - now).to_f32() / 1000000.0)
+            if o.trace && gaps.len() == 120 {
+                gaps.sort()
+                work.sort()
+                std.sys.Stdio.eprintln("120 frames: every ${two(gaps[60])} ms (p95 ${two(gaps[114])}), work ${two(work[60])} ms (p95 ${two(work[114])})")
+                gaps.clear()
+                work.clear()
+            }
+        }
+        let kind = scene.step_host_with(s, mut sh, draw)
+        let active = s.moving() || !s.pen.is_empty() || scene.wants_frame()
+        if !(kind is ui.engine.FrameKind.Idle) || sh.has_pending_submit() { let _ = sh.present(mut scene, kind, active) }
+        // While something moves the display wakes this at each refresh; otherwise it sleeps.
+        let wait: u64 = if active { 8 } else { 250 }
+        open = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 32u64)
+            sh.poll_inputs_with(wait, mut into, mut scene, mut s, text, draw, on)
+        }
+        if s.saving { s.saving = false; s.save() }
+    }
+}

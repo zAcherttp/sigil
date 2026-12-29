@@ -1,0 +1,250 @@
+/// Burning a sigil. The body is fuel: a front climbs through it, and everything it eats turns into
+/// heat and particles. Heat drives a small fluid grid (buoyancy, swirl, pressure), and the fluid
+/// carries the flames, sparks and ash.
+namespace sigil
+
+const GX: u64 = 72
+const GY: u64 = 60
+/// Grid cell in sigil units; the grid is centred on the sigil and reaches a little past it.
+const CELL: f32 = 0.05
+const LEFT: f32 = -1.8
+const TOP: f32 = -1.62
+/// Seconds for the front to cross the body.
+pub const BURN_TIME: f32 = 4.2
+const MOST: u64 = 7000
+
+@derive(Copy, Eq)
+enum Mote { Flame, Spark, Ash }
+
+@derive(Copy)
+struct Ember { x: f32, y: f32, u: f32, v: f32, age: f32, life: f32, size: f32, kind: Mote }
+
+/// A spot of flesh and when it catches, 0..1 of `BURN_TIME`.
+@derive(Copy)
+pub struct Fuel { x: f32, y: f32, at: f32 }
+
+pub struct Fire {
+    age: f32 = 0.0
+    /// Every bit of the body that can burn, the soonest first.
+    fuel: Vec<Fuel> = []
+    /// How much of the fuel is gone.
+    eaten: u64 = 0
+    u: Vec<f32> = []
+    v: Vec<f32> = []
+    heat: Vec<f32> = []
+    motes: Vec<Ember> = []
+    r: Rng = Rng { s: 1u64 }
+}
+
+/// Slow lumpy noise, -1..1: it makes the front ragged.
+priv fn lumps(x: f32, y: f32) -> f32 {
+    (std.f32.sin(x * 9.0 + 2.0 * std.f32.sin(y * 7.0)) + std.f32.sin(y * 13.0 + x * 5.0 + 1.3) + std.f32.sin((x - y) * 21.0)) / 3.0
+}
+
+/// The foot catches first; needles go before the thick flesh they stand on.
+pub fn catches(x: f32, y: f32, t: f32) -> f32 {
+    ui.clamp01(0.06 + 0.66 * (1.0 - (y + 1.0) * 0.5) + 0.13 * lumps(x, y) + 0.12 * (1.0 - t))
+}
+
+pub fn Fire.light(move fuel: Vec<Fuel>) -> Fire {
+    let n = GX * GY
+    let f = Fire { u: Vec.filled<f32>(n, 0.0), v: Vec.filled<f32>(n, 0.0), heat: Vec.filled<f32>(n, 0.0), r: Rng.new(fuel.len()), fuel: move fuel }
+    f.fuel.sort_by { a, b => if a.at < b.at { .Less } else if a.at > b.at { .Greater } else { .Equal } }
+    move f
+}
+
+/// How far the front has climbed.
+pub fn Fire.front(f: Fire) -> f32 { f.age / BURN_TIME }
+
+/// Reads grid `g` between cells at sigil position `x`, `y`.
+priv fn sample(g: Vec<f32>, x: f32, y: f32) -> f32 {
+    let a = std.num.clamp<f32>((x - LEFT) / CELL, 0.0, GX.to_f32() - 1.001)
+    let b = std.num.clamp<f32>((y - TOP) / CELL, 0.0, GY.to_f32() - 1.001)
+    let i = a.to_u64()
+    let j = b.to_u64()
+    let s = a - i.to_f32()
+    let t = b - j.to_f32()
+    let c = j * GX + i
+    lerp(lerp(g[c], g[c + 1], s), lerp(g[c + GX], g[c + GX + 1], s), t)
+}
+
+pub fn Fire.step(mut f: Fire, dt: f32) {
+    if f.fuel.is_empty() { return }
+    f.age += dt
+    f.eat()
+    f.stir(dt)
+    f.carry(dt)
+}
+
+/// Everything the front crossed this step gives off heat and motes, and what comes next smoulders.
+priv fn Fire.eat(mut f: Fire) {
+    let now = f.front()
+    while f.eaten < f.fuel.len() && f.fuel[f.eaten].at <= now {
+        let s = f.fuel[f.eaten]
+        f.eaten += 1
+        f.spark(s)
+        if f.r.chance(0.5) { f.spark(s) }
+    }
+    let i = f.eaten
+    while i < f.fuel.len() && f.fuel[i].at < now + 0.035 {
+        if f.r.chance(0.035) { f.spark(f.fuel[i]) }
+        i += 1
+    }
+}
+
+priv fn Fire.spark(mut f: Fire, s: Fuel) {
+    let x = s.x + f.r.jit(0.003)
+    let gi = std.num.clamp<f32>((x - LEFT) / CELL, 1.0, GX.to_f32() - 2.0).to_u64()
+    let gj = std.num.clamp<f32>((s.y - TOP) / CELL, 1.0, GY.to_f32() - 2.0).to_u64()
+    let c = gj * GX + gi
+    f.heat[c] = std.f32.min(f.heat[c] + 0.12, 2.4)
+    if f.motes.len() >= MOST { return }
+    let roll = f.r.unit()
+    f.motes.push(if roll < 0.62 {
+        Ember { x, y: s.y, u: f.r.jit(0.05), v: f.r.range(-0.22, 0.0), age: 0.0, life: f.r.range(0.35, 1.05), size: f.r.range(2.0, 6.5), kind: .Flame }
+    } else if roll < 0.80 {
+        Ember { x, y: s.y, u: f.r.jit(0.45), v: f.r.range(-0.95, -0.10), age: 0.0, life: f.r.range(0.9, 2.6), size: f.r.range(0.9, 2.0), kind: .Spark }
+    } else {
+        Ember { x, y: s.y, u: f.r.jit(0.08), v: f.r.range(-0.05, 0.05), age: 0.0, life: f.r.range(1.6, 3.4), size: f.r.range(1.2, 3.2), kind: .Ash }
+    })
+}
+
+/// One step of the fluid: heat lifts it, swirl is fed back, pressure keeps it from piling up, and
+/// it carries itself.
+priv fn Fire.stir(mut f: Fire, dt: f32) {
+    let n = GX * GY
+    for c in 0..n {
+        f.v[c] -= f.heat[c] * 2.6 * dt
+        f.heat[c] = f.heat[c] * (1.0 - 1.5 * dt)
+    }
+    // Vorticity confinement: small eddies are pushed to keep turning.
+    let curl = Vec.filled<f32>(n, 0.0)
+    for j in 1..GY - 1 { for i in 1..GX - 1 {
+        let c = j * GX + i
+        curl[c] = (f.v[c + 1] - f.v[c - 1] - f.u[c + GX] + f.u[c - GX]) * 0.5
+    } }
+    for j in 2..GY - 2 { for i in 2..GX - 2 {
+        let c = j * GX + i
+        let x = std.f32.abs(curl[c + 1]) - std.f32.abs(curl[c - 1])
+        let y = std.f32.abs(curl[c + GX]) - std.f32.abs(curl[c - GX])
+        let l = std.f32.sqrt(x * x + y * y) + 0.0001
+        f.u[c] += y / l * curl[c] * 9.0 * dt
+        f.v[c] -= x / l * curl[c] * 9.0 * dt
+    } }
+    // Pressure: twenty relaxation passes, then take its slope out of the flow.
+    let div = Vec.filled<f32>(n, 0.0)
+    let p = Vec.filled<f32>(n, 0.0)
+    for j in 1..GY - 1 { for i in 1..GX - 1 {
+        let c = j * GX + i
+        div[c] = (f.u[c + 1] - f.u[c - 1] + f.v[c + GX] - f.v[c - GX]) * 0.5
+    } }
+    for _ in 0..20u64 {
+        for j in 1..GY - 1 { for i in 1..GX - 1 {
+            let c = j * GX + i
+            p[c] = (p[c - 1] + p[c + 1] + p[c - GX] + p[c + GX] - div[c]) * 0.25
+        } }
+    }
+    for j in 1..GY - 1 { for i in 1..GX - 1 {
+        let c = j * GX + i
+        f.u[c] -= (p[c + 1] - p[c - 1]) * 0.5
+        f.v[c] -= (p[c + GX] - p[c - GX]) * 0.5
+    } }
+    // Each cell takes what was upstream of it.
+    let u = f.u.clone()
+    let v = f.v.clone()
+    let heat = f.heat.clone()
+    for j in 1..GY - 1 { for i in 1..GX - 1 {
+        let c = j * GX + i
+        let x = LEFT + i.to_f32() * CELL - u[c] * dt
+        let y = TOP + j.to_f32() * CELL - v[c] * dt
+        f.u[c] = sample(u, x, y) * 0.995
+        f.v[c] = sample(v, x, y) * 0.995
+        f.heat[c] = sample(heat, x, y)
+    } }
+}
+
+priv fn Fire.carry(mut f: Fire, dt: f32) {
+    let live: Vec<Ember> = []
+    for i in 0..f.motes.len() {
+        let m = f.motes[i]
+        m.age += dt
+        if m.age >= m.life { continue }
+        let (grip, fall, shake): (f32, f32, f32) = match m.kind { .Flame => (9.0, -0.25, 1.4), .Spark => (2.2, 0.16, 3.2), .Ash => (3.4, 0.11, 0.8) }
+        m.u += (sample(f.u, m.x, m.y) - m.u) * std.f32.min(grip * dt, 1.0) + f.r.jit(shake) * dt
+        m.v += (sample(f.v, m.x, m.y) - m.v) * std.f32.min(grip * dt, 1.0) + (fall + f.r.jit(shake)) * dt
+        m.x += m.u * dt
+        m.y += m.v * dt
+        live.push(m)
+    }
+    f.motes = move live
+}
+
+/// Black-body colours: 1 is white hot, 0 is out.
+pub fn glow(h: f32) -> ui.Color {
+    let at: [(f32, u32); 5] = [(0.0, 0x1A0503), (0.28, 0x8E1206), (0.55, 0xFF4A0C), (0.80, 0xFFB02E), (1.0, 0xFFF6D8)]
+    for i in 1..5u64 {
+        let (h1, c1) = at[i]
+        if h <= h1 {
+            let (h0, c0) = at[i - 1]
+            return ui.Color.mix_srgb(ui.Color.from_rgb(c0, 1.0), ui.Color.from_rgb(c1, 1.0), ui.clamp01((h - h0) / (h1 - h0)))
+        }
+    }
+    ui.Color.from_rgb(0xFFF6D8, 1.0)
+}
+
+/// Whether any mote can light tile `tx`, `ty`.
+pub fn Fire.reaches(f: Fire, v: View, tx: u64, ty: u64) -> bool {
+    let (x, y) = ((tx * CELLS).to_f32(), (ty * CELLS).to_f32())
+    let side = CELLS.to_f32()
+    for m in f.motes {
+        let a = v.x + m.x * v.k - x
+        let b = v.y + m.y * v.k - y
+        if a > -14.0 && b > -14.0 && a < side + 14.0 && b < side + 14.0 { return true }
+    }
+    false
+}
+
+/// Adds the motes' light to a tile's pixels. Light adds up, so where flames crowd it goes white.
+pub fn Fire.glow_on(f: Fire, v: View, tx: u64, ty: u64, mut px: Vec<u8>) {
+    let z = v.z.to_f32()
+    let wide = CELLS * v.z
+    let lim = wide.to_f32()
+    for m in f.motes {
+        let cx = (v.x + m.x * v.k - (tx * CELLS).to_f32()) * z
+        let cy = (v.y + m.y * v.k - (ty * CELLS).to_f32()) * z
+        let u = m.age / m.life
+        let (r, power, heat): (f32, f32, f32) = match m.kind {
+            .Flame => (m.size * (0.75 + 1.1 * std.f32.sin(std.f32.PI * std.f32.min(u + 0.25, 1.0))) * z, 0.30 * (1.0 - u * u), 0.92 - 0.72 * u)
+            .Spark => (m.size * (1.0 - 0.5 * u) * z, 1.0 - u * u, 1.0 - 0.7 * u)
+            .Ash => (m.size * 0.6 * z, 0.38 * (1.0 - ramp(u, 0.6, 1.0)), 0.0)
+        }
+        if cx < 0.0 - r || cy < 0.0 - r || cx > lim + r || cy > lim + r || power <= 0.0 { continue }
+        let ink = if m.kind is .Ash { [92.0f32, 86.0f32, 88.0f32] } else { warmth(heat) }
+        // Fast sparks smear along their path.
+        let vx = if m.kind is .Spark { m.u * v.k * z * 0.022 } else { 0.0 }
+        let vy = if m.kind is .Spark { m.v * v.k * z * 0.022 } else { m.v * v.k * z * 0.012 }
+        let vv = std.f32.max(vx * vx + vy * vy, 0.0001)
+        let x0 = std.f32.max(std.f32.min(cx, cx - vx) - r, 0.0).to_u64()
+        let x1 = std.num.clamp<f32>(std.f32.max(cx, cx - vx) + r + 1.0, 0.0, lim).to_u64()
+        let y0 = std.f32.max(std.f32.min(cy, cy - vy) - r, 0.0).to_u64()
+        let y1 = std.num.clamp<f32>(std.f32.max(cy, cy - vy) + r + 1.0, 0.0, lim).to_u64()
+        let inv = 1.0 / (r * r)
+        for y in y0..y1 { for x in x0..x1 {
+            let dx = x.to_f32() + 0.5 - cx
+            let dy = y.to_f32() + 0.5 - cy
+            let s = std.num.clamp<f32>(0.0 - (dx * vx + dy * vy) / vv, 0.0, 1.0)
+            let ex = dx + vx * s
+            let ey = dy + vy * s
+            let e = 1.0 - (ex * ex + ey * ey) * inv
+            if e <= 0.0 { continue }
+            let a = e * e * power
+            let p = (y * wide + x) * 4
+            for q in 0..3u64 { px[p + q] = std.f32.min(px[p + q].to_f32() + ink[q] * a, 255.0).to_u8() }
+        } }
+    }
+}
+
+/// Black-body light as screen bytes.
+priv fn warmth(h: f32) -> [f32; 3] {
+    [255.0 * ui.clamp01(h * 2.6), 235.0 * ui.clamp01(h * 1.75 - 0.42), 190.0 * ui.clamp01(h * 2.2 - 1.35)]
+}

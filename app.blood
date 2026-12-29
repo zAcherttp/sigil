@@ -1,0 +1,858 @@
+/// The forge: state, updates and the main screen.
+namespace sigil
+
+const PANEL_W: f32 = 296.0
+const FIELD_W: f32 = 256.0
+const TITLE_H: f32 = 108.0
+const FRAME: f32 = 0.0166667
+const FORMS: [Form; 7] = [.Link, .Spine, .Mask, .Heart, .Tendril, .Halo, .Blank]
+const FORM_NAMES: [str; 7] = ["Link", "Spine", "Mask", "Heart", "Tendril", "Halo", "Blank"]
+pub const TURNS: [u64; 6] = [1, 3, 4, 5, 6, 8]
+pub const TOOLS: [Tool; 6] = [.Spine, .Blade, .Eye, .Cut, .Pull, .Erase]
+const TOOL_NAMES: [str; 6] = ["Spine", "Blade", "Eye", "Cut", "Pull", "Erase"]
+pub const GROWERS: [Grower; 5] = [.Links, .Horns, .Flames, .Ribs, .Wire]
+const GROWER_NAMES: [str; 5] = ["Links", "Horns", "Flames", "Ribs", "Wire"]
+pub const BAR_H: f32 = 98.0
+pub const LINES: [Line; 3] = [.Solid, .Outline, .Liquid]
+pub const SKINS: [Skin; 5] = [.Skin, .Paper, .Void, .Stencil, .Blood]
+const SKIN_NAMES: [str; 5] = ["Skin", "Paper", "Void", "Lilac", "Blood"]
+
+@derive(Eq)
+pub enum Msg {
+    Tick
+    PickTab(u64)
+    /// Words typed into number box `which`, or one of its buttons.
+    Type { which: Num, text: str }
+    Step { which: Num, up: bool }
+    Typed
+    Mend
+    PickForm(u64)
+    Slide { which: u64, to: f32 }
+    PickMirror(u64)
+    PickTurn(u64)
+    PickTool(u64)
+    PickGrower(u64)
+    Clear
+    PickLine(u64)
+    PickSkin(u64)
+    Reroll
+    Mutate
+    Replay
+    Undo
+    Export
+    PenDown(P)
+    PenMove(P)
+    PenUp
+    PenDrop
+    Rite
+    Word(str)
+    Begin
+    Keep
+    Burn
+    Leave
+}
+
+@derive(Copy, Eq)
+pub enum Tab { Design, Style, Tattoo }
+const TABS: [Tab; 3] = [.Design, .Style, .Tattoo]
+
+/// The numbers that can be typed: the pen's size in percent, the tattoo's height in centimetres, and
+/// the artist's two limits in millimetres.
+@derive(Copy, Eq)
+pub enum Num { Pen, Tall, Line, Gap }
+
+priv fn Num.range(n: Num) -> (f32, f32) {
+    match n { .Pen => (5.0, 400.0), .Tall => (1.0, 120.0), .Line => (0.1, 5.0), .Gap => (0.1, 10.0) }
+}
+
+pub fn State.num(s: State, n: Num) -> f32 {
+    match n { .Pen => s.size * 100.0, .Tall => s.fit.tall * 0.1, .Line => s.fit.line, .Gap => s.fit.gap }
+}
+
+priv fn State.set_num(mut s: State, n: Num, x: f32) {
+    let (lo, hi) = n.range()
+    let to = std.num.clamp<f32>(x, lo, hi)
+    match n { .Pen => s.size = to * 0.01, .Tall => s.fit.tall = to * 10.0, .Line => s.fit.line = to, .Gap => s.fit.gap = to }
+}
+
+/// How long the art must lie still before it is checked, so checking never slows a hand.
+const REST: f32 = 0.35
+
+/// What undo restores.
+struct Snap { cfg: Cfg, word: Vec<Glyph>, marks: Vec<Mark>, art: Design }
+
+pub struct State {
+    cfg: Cfg
+    line: Line = .Solid
+    skin: Skin = .Skin
+    /// The bound intention this sigil grew from, if any.
+    word: Vec<Glyph> = []
+    marks: Vec<Mark> = []
+    tool: Tool = .Spine
+    grower: Grower = .Links
+    size: f32 = 1.0
+    past: Vec<Snap> = []
+    /// The slider being dragged, so one drag is one undo step.
+    held: u64 = 99
+    art: Design = Design {}
+    board: Board = Board {}
+    thumbs: Vec<Design> = []
+    tiles: Vec<Board> = []
+    /// The pictures on the buttons, and what they were last painted for.
+    samples: Vec<Sample> = []
+    pics: Vec<Board> = []
+    /// The app's name, grown like everything else.
+    name: Design = Design {}
+    title: Board = Board {}
+    sampled: u64 = 0
+    grown_for: Option<Cfg> = Option.None
+    grow_w: f32 = 0.0
+    /// Which skin and form the tiles were last painted for.
+    tiled: u64 = 0
+    grown: f32 = 1.0
+    speed: f32 = 0.45
+    clock: f32 = 0.0
+    pen: Vec<P> = []
+    /// Something the art is made from changed since it was last made.
+    fresh: bool = false
+    /// The art without the stroke in hand: how long it was, and a whole copy when a pull bends it.
+    base: Option<Length> = Option.None
+    whole: Option<Design> = Option.None
+    /// The look changed, so every tile needs painting.
+    repaint: bool = true
+    saving: bool = false
+    /// The number box being typed in, and what it says so far.
+    typing: Option<Num> = Option.None
+    typed: str = ""
+    tab: Tab = .Design
+    fit: Fit = Fit {}
+    /// What the tattoo check found, and how long the art has rested since it last changed.
+    report: Option<Report> = Option.None
+    rested: f32 = 0.0
+    note: str = ""
+    note_left: f32 = 0.0
+    rite: Ritual = Ritual {}
+}
+
+pub fn State.open(cfg: Cfg) -> State {
+    let s = State { cfg, name: wordmark() }
+    for f in FORMS {
+        let small = Cfg { form: f, seed: 5, detail: 2, growth: 0.15, thorns: 0.6, curl: 0.4, weight: 0.8, chaos: 0.1, sym: home_sym(f) }
+        let line: Vec<Mark> = if f is .Blank { [Mark { tool: .Spine, grower: .Horns, size: 0.9, pts: [P { x: 0.12, y: -0.85 }, P { x: 0.55, y: -0.35 }, P { x: 0.10, y: 0.15 }, P { x: 0.5, y: 0.8 }] }] } else { [] }
+        s.thumbs.push(build(small, [], line))
+        s.tiles.push(Board {})
+    }
+    s.regrow()
+    move s
+}
+
+pub fn home_sym(f: Form) -> u64 {
+    match f { .Link | .Tendril => 10, .Spine | .Mask | .Heart | .Blank => 11, .Halo => 60 }
+}
+
+/// Makes the art again from what it is made of.
+pub fn State.rebuild(mut s: State) {
+    s.art = build(s.cfg, s.word, s.marks)
+    s.base = .None
+    s.whole = .None
+    s.fresh = false
+    s.repaint = true
+}
+
+/// The mark the hand is making right now.
+priv fn State.held_mark(s: State) -> Mark { Mark { tool: s.tool, grower: s.grower, size: s.size, pts: s.pen.clone() } }
+
+/// Takes the stroke in hand off the art again.
+priv fn State.lift(mut s: State) {
+    if s.whole is .Some(_) {
+        if (move std.mem.replace(mut s.whole, .None)) is .Some(d) { s.art = d.twin(); s.whole = .Some(move d) }
+    } else if s.base is .Some(n) { s.art.trim(n) }
+}
+
+/// Puts the stroke in hand on the art as it is now. Only that stroke is worked on.
+priv fn State.sketch(mut s: State, live: bool) {
+    if s.tool is .Pull && s.whole is .None { s.whole = .Some(s.art.twin()) }
+    if s.base is .None { s.base = .Some(s.art.length()) }
+    s.lift()
+    let m = s.held_mark()
+    s.art.add(s.cfg, m, s.marks.len(), live)
+    s.grown = 1.0
+    s.fresh = false
+}
+
+/// Moves everything on by `dt` seconds. Runs once per frame, however many events came in.
+pub fn State.frame(mut s: State, dt: f32) {
+    s.clock += dt
+    if s.grown < 1.0 { s.grown = std.f32.min(s.grown + dt * s.speed, 1.0); s.repaint = true }
+    s.note_left = std.f32.max(s.note_left - dt, 0.0)
+    s.rite.step(dt)
+    if s.fresh {
+        if s.pen.is_empty() { s.rebuild() } else if s.drawn() { s.sketch(true) }
+    }
+    if s.checking() {
+        s.rested += dt
+        if s.rested > REST { s.report = .Some(inspect(s.art, s.cfg.flow, s.fit)) }
+    }
+}
+
+/// Whether the art is waiting to be checked.
+priv fn State.checking(s: State) -> bool { s.tab is .Tattoo && s.report is .None && s.pen.is_empty() && !s.fresh && s.rite.phase is .Off }
+
+/// Whether the hand has done enough to count.
+priv fn State.drawn(s: State) -> bool {
+    match s.tool { .Pull | .Eye => s.pen.len() > 1, .Erase => false, _ => path_len(s.pen) > 0.06 }
+}
+
+priv fn copy_marks(marks: Vec<Mark>) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    for m in marks { out.push(m.duplicate()) }
+    move out
+}
+
+priv fn State.keep_past(mut s: State) {
+    if s.past.len() >= 60 { let _ = try s.past.remove(0) }
+    s.past.push(Snap { cfg: s.cfg, word: s.word.clone(), marks: copy_marks(s.marks), art: s.art.twin() })
+}
+
+/// Rebuilds and draws the whole sigil on again.
+pub fn State.regrow(mut s: State) {
+    s.rebuild()
+    s.grown = 0.0
+    s.speed = 0.5
+}
+
+priv fn State.say(mut s: State, note: str) {
+    s.note = note.clone()
+    s.note_left = 4.0
+}
+
+pub fn State.slider(s: State, which: u64) -> f32 {
+    match which { 0 => s.cfg.growth, 1 => s.cfg.thorns, 2 => s.cfg.curl, 3 => s.cfg.weight, 4 => s.cfg.flow, _ => s.cfg.chaos }
+}
+
+/// Whether another frame is due without waiting for an event.
+pub fn State.moving(s: State) -> bool {
+    s.grown < 1.0 || s.fresh || s.repaint || s.note_left > 0.0 || s.checking() || (s.line is .Liquid) || !(s.rite.phase is .Off)
+}
+
+/// Brings the pictures up to date for a window of `vp` points at `z` pixels each.
+pub fn State.picture(mut s: State, vp: ui.Size, z: u64) needs { std.tasks.Tasks } {
+    s.picture_tiles(z)
+    s.picture_samples(vp, z)
+    let phase = s.rite.phase
+    if phase is .Off {
+        let stage = ui.Size { w: std.f32.max(vp.w - PANEL_W, 200.0), h: std.f32.max(vp.h - BAR_H, 200.0) }
+        let pose = stage_pose(stage.w, stage.h)
+        s.board.aim(View { x: pose.x, y: pose.y, k: pose.k, w: stage.w, h: stage.h, z })
+        let settled = if s.base is .Some(n) { n.blades } else { s.art.bounds.len() }
+        s.board.update(s.art, s.cfg.flow, settled, Look { line: s.line, pal: s.skin.palette(), grown: s.grown, clock: s.clock }, if s.repaint { .All } else if s.line is .Liquid { .Shimmer } else { .Still }, s.rite.fire)
+        s.repaint = false
+        return
+    }
+    if !(phase is .Rise || phase is .Charged || phase is .Burn) { s.repaint = false; return }
+    let pose = stage_pose(vp.w, vp.h)
+    s.board.aim(View { x: pose.x, y: pose.y - 24.0, k: pose.k - 30.0, w: vp.w, h: vp.h, z })
+    let t = s.rite.t
+    let look = Look { line: .Liquid, pal: Skin.Void.palette(), clock: s.clock }
+    match phase {
+        .Rise => look.grown = ui.clamp01((t - 0.4) / 4.0)
+        .Charged => { look.charge = ramp(t, 0.0, 1.2); look.breath = 0.012 * std.f32.sin(s.clock * 1.7) * ramp(t, 0.0, 1.0) }
+        _ => look.front = s.rite.fire.front()
+    }
+    s.board.update(s.rite.art, s.rite.flow, s.rite.art.bounds.len(), look, .All, s.rite.fire)
+    // The fire needs the poured body for fuel, so it is lit once there is one.
+    if phase is .Burn && s.rite.fire.fuel.is_empty() { s.rite.fire = Fire.light(s.board.fuel()) }
+    s.repaint = false
+}
+
+/// Paints the form tiles when the skin or the chosen form changed.
+priv fn State.picture_tiles(mut s: State, z: u64) needs { std.tasks.Tasks } {
+    let pal = s.skin.palette()
+    let on = if s.word.is_empty() { form_ix(s.cfg.form) } else { 99 }
+    let key = 1 + on + 100 * (z + 10 * (pal.bg.r * 1000.0).to_u64()) + 100000000 * (pal.ink.b * 1000.0).to_u64()
+    if key == s.tiled { return }
+    s.tiled = key
+    for i in 0..s.tiles.len() {
+        s.tiles[i].aim(View { x: 29.0, y: 30.0, k: 25.0, w: 58.0, h: 72.0, z })
+        let (ink, back) = tile_inks(pal, i == on)
+        s.tiles[i].update(s.thumbs[i], 0.35, s.thumbs[i].bounds.len(), Look { line: .Solid, pal: Palette { ink, bg: back, ..pal } }, .All, s.rite.fire)
+    }
+}
+
+/// How wide each spine button is in a window `w` wide.
+priv fn grow_width(w: f32) -> f32 {
+    std.num.clamp<f32>(std.f32.floor((w - PANEL_W - 32.0 - 6.0 * TOOL_W - 5.0 * 4.0 - 4.0 * 4.0 - 36.0 - 28.0 - 140.0) / 5.0), 40.0, 92.0)
+}
+
+/// Paints the pictures on the buttons that changed: the spines with the sliders, all with the skin.
+priv fn State.picture_samples(mut s: State, vp: ui.Size, z: u64) needs { std.tasks.Tasks } {
+    let pal = s.skin.palette()
+    let wide = grow_width(vp.w)
+    let same = if s.grown_for is .Some(c) { c == s.cfg } else { false }
+    if s.samples.is_empty() { for i in 0..SAMPLES { s.samples.push(make_sample(i, s.cfg, wide)); s.pics.push(Board {}) } }
+    else if (!same || wide != s.grow_w) && s.pen.is_empty() {
+        for i in AT_GROW..AT_LINE { s.samples[i] = make_sample(i, s.cfg, wide) }
+    }
+    s.grown_for = .Some(s.cfg)
+    s.grow_w = wide
+    let key = 1 + z + 10 * (pal.bg.r * 1000.0).to_u64() + 100000 * (pal.ink.b * 1000.0).to_u64()
+    if key != s.sampled {
+        s.title.aim(View { x: FIELD_W * 0.5, y: 50.0, k: 74.0, w: FIELD_W, h: TITLE_H, z })
+        s.title.update(s.name, 0.35, s.name.bounds.len(), Look { line: .Solid, pal: Palette { bg: pal.panel, ..pal } }, .All, s.rite.fire)
+        for i in 0..SAMPLES { s.samples[i].stale = true } }
+    s.sampled = key
+    for i in 0..SAMPLES {
+        if !s.samples[i].stale { continue }
+        let line = s.samples[i].line
+        let own = if i >= AT_SKIN && i < AT_MIRROR { SKINS[i - AT_SKIN].palette() } else { Palette { bg: pal.panel, ..pal } }
+        let flow: f32 = if i >= AT_GROW && i < AT_LINE { s.cfg.flow } else { 0.4 }
+        let (w, h, k) = (s.samples[i].w, s.samples[i].h, s.samples[i].k)
+        s.pics[i].aim(View { x: w * 0.5, y: h * 0.5, k, w, h, z })
+        s.pics[i].update(s.samples[i].art, flow, s.samples[i].art.bounds.len(), Look { line, pal: own, clock: 0.6 }, .All, s.rite.fire)
+        s.samples[i].stale = false
+    }
+}
+
+/// Sends whatever changed to the screen, and says whether anything did.
+pub fn State.send(mut s: State, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
+    let any = s.board.send(mut sh)
+    if s.title.send(mut sh) { any = true }
+    for i in 0..s.tiles.len() { if s.tiles[i].send(mut sh) { any = true } }
+    for i in 0..s.samples.len() { if s.pics[i].send(mut sh) { any = true } }
+    any
+}
+
+pub fn State.file_name(s: State) -> str {
+    let kind = if s.word.is_empty() { std.text.ascii_lower_str(FORM_NAMES[form_ix(s.cfg.form)]) } else { "bound" }
+    "$kind-${s.cfg.seed % 100000}-${s.cfg.detail % 1000}.svg"
+}
+
+pub fn form_ix(f: Form) -> u64 {
+    for i in 0..FORMS.len() { if FORMS[i] == f { return i } }
+    0
+}
+
+/// Writes the sigil to `exports/` and says where.
+pub fn State.save(mut s: State) needs { std.sys.Fs } {
+    let path = std.path.join("exports", s.file_name())
+    try {
+        std.sys.Fs.make_dir_all("exports")?
+        std.sys.write_text(path, to_svg(s.art, s.cfg.flow, s.line, s.skin))?
+        s.say("Saved $path")
+    } catch {
+        std.sys.IoError { .. } => s.say("Could not write to $path")
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if !(msg is .Slide { .. }) && !(msg is .Tick) { s.held = 99 }
+    if !(msg is .Tick || msg is .PickTab(_) || msg is .PickLine(_) || msg is .PickSkin(_) || msg is .PickTool(_) || msg is .PickGrower(_) || msg is .Typed || msg is .Export) {
+        s.report = .None
+        s.rested = 0.0
+    }
+    if !(msg is .Tick || msg is .Type { .. }) { s.typing = .None }
+    match move msg {
+        .PickTab(i) => s.tab = TABS[i]
+        .Type { which, text } => {
+            // Half-typed or out of range numbers wait until they make sense.
+            let x = (std.num.parse_f64(text) ?? -1.0).to_f32()
+            let (lo, hi) = which.range()
+            if x >= lo && x <= hi { s.set_num(which, x) }
+            s.typing = .Some(which)
+            s.typed = move text
+        }
+        .Typed => cmds.focus(ui.key("root").child("left").child("stage"))
+        .Step { which, up } => {
+            let x = s.num(which)
+            let edge = if up { x + 0.001 } else { x - 0.001 }
+            let by: f32 = match which { .Pen => if edge < 50.0 { 5.0 } else { 10.0 }, .Tall => if edge < 5.0 { 0.5 } else { 1.0 }, _ => 0.1 }
+            s.set_num(which, std.f32.round((if up { x + by } else { x - by }) / by) * by)
+        }
+        .Mend => {
+            s.keep_past()
+            let left = s.art.mend(s.cfg.flow, s.fit)
+            s.say(if left.flaws.is_empty() { "Fixed. Undo brings the old one back." } else { "Fixed what it could. Make the tattoo bigger for the rest." })
+            s.report = .Some(move left)
+            s.repaint = true
+            s.grown = 1.0
+        }
+        .Tick => s.frame(FRAME)
+        .PickForm(i) => {
+            s.keep_past()
+            s.word = []
+            s.cfg.form = FORMS[i]
+            s.cfg.sym = home_sym(FORMS[i])
+            s.regrow()
+        }
+        .Slide { which, to } => {
+            if s.held != which { s.keep_past(); s.held = which }
+            match which {
+                0 => s.cfg.growth = to
+                1 => s.cfg.thorns = to
+                2 => s.cfg.curl = to
+                3 => s.cfg.weight = to
+                4 => s.cfg.flow = to
+                _ => s.cfg.chaos = to
+            }
+            s.fresh = true
+            s.grown = 1.0
+        }
+        .PickMirror(i) => { s.keep_past(); s.cfg.sym = s.cfg.sym / 10 * 10 + i; s.rebuild(); s.grown = 1.0 }
+        .PickTurn(i) => { s.keep_past(); s.cfg.sym = TURNS[i] * 10 + s.cfg.sym % 10; s.rebuild(); s.grown = 1.0 }
+        .PickTool(i) => s.tool = TOOLS[i]
+        .PickGrower(i) => { s.tool = .Spine; s.grower = GROWERS[i] }
+        .Clear => {
+            s.keep_past()
+            s.word = []
+            s.marks = []
+            s.cfg.form = .Blank
+            s.rebuild()
+        }
+        .PickLine(i) => { s.line = LINES[i]; s.repaint = true }
+        .PickSkin(i) => { s.skin = SKINS[i]; s.repaint = true }
+        .Reroll => {
+            s.keep_past()
+            s.cfg.seed = scramble(s.cfg.seed) % 1000000
+            s.cfg.detail = scramble(s.cfg.detail ^ 9) % 1000000
+            s.regrow()
+        }
+        .Mutate => {
+            s.keep_past()
+            s.cfg.detail = scramble(s.cfg.detail) % 1000000
+            s.rebuild()
+            s.grown = 0.35
+            s.speed = 0.7
+        }
+        .Replay => s.regrow()
+        .Undo => if !s.past.is_empty() {
+            let last = s.past.len() - 1
+            s.cfg = s.past[last].cfg
+            s.word = s.past[last].word.clone()
+            s.marks = copy_marks(s.past[last].marks)
+            s.art = s.past[last].art.twin()
+            s.past.truncate(last)
+            s.repaint = true
+            s.grown = 1.0
+        }
+        // The frame loop does the writing; see `State.save`.
+        .Export => s.saving = true
+        .PenDown(p) => {
+            if s.tool is .Erase {
+                if mark_at(s.marks, p, s.cfg.sym) is .Some(i) {
+                    s.keep_past()
+                    let _ = try s.marks.remove(i)
+                    s.rebuild()
+                    s.grown = 1.0
+                }
+            } else {
+                s.pen = [p]
+            }
+        }
+        .PenMove(p) => if !s.pen.is_empty() {
+            // Streamlined, as tldraw does it: each point eases toward the hand, which irons out jitter.
+            let last = s.pen[s.pen.len() - 1]
+            let to = if s.tool is .Pull || s.tool is .Eye { p } else { P.lerp(last, p, 0.60) }
+            if P.dist(last, to) > 0.0015 { s.pen.push(to); s.fresh = true }
+        }
+        .PenUp => {
+            if s.drawn() {
+                // The undo step holds the art from before the stroke.
+                s.lift()
+                s.keep_past()
+                s.sketch(false)
+                s.marks.push(s.held_mark())
+            } else { s.lift() }
+            s.base = .None
+            s.whole = .None
+            s.pen = []
+            s.fresh = false
+        }
+        .PenDrop => {
+            s.lift()
+            s.base = .None
+            s.whole = .None
+            s.pen = []
+            s.fresh = false
+        }
+        .Rite => {
+            s.pen = []
+            s.rite = Ritual { phase: .Ask }
+            cmds.focus(ui.key("root").child("ask").child("word"))
+        }
+        .Word(w) => s.rite.word = move w
+        .Begin => s.rite.begin()
+        .Keep => if s.rite.phase is .Charged || s.rite.phase is .Rise {
+            s.keep_past()
+            s.cfg = word_cfg(s.rite.glyphs)
+            s.word = s.rite.glyphs.clone()
+            s.marks = []
+            s.line = .Liquid
+            s.skin = .Void
+            s.rebuild()
+            s.grown = 1.0
+            s.rite = Ritual {}
+        }
+        .Burn => if s.rite.phase is .Charged { s.rite.ignite() }
+        .Leave => { s.rite = Ritual {}; s.repaint = true }
+    }
+    move cmds
+}
+
+/// Where the sigil sits in a stage `w` by `h`.
+pub fn stage_pose(w: f32, h: f32) -> Pose {
+    Pose { x: w * 0.5, y: h * 0.5, k: std.f32.max(std.f32.min(w, h) * 0.5 - 34.0, 40.0) }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let vp = v.vp()
+    if !(s.rite.phase is .Off) {
+        draw_ritual(s, mut v, vp)
+        return
+    }
+    let pal = s.skin.palette()
+    let theme: ui.tokens.Theme = if pal.light { .Light } else { .Dark }
+    let stage = ui.Size { w: std.f32.max(vp.w - PANEL_W, 200.0), h: vp.h }
+    let pose = stage_pose(stage.w, stage.h - BAR_H)
+    for i in 0..6u64 { v.key(.Char { ch: '1' + i.to_u32() }, ui.Mods {}, .PickTool(i)) }
+    v.key(.Char { ch: 'r' }, ui.Mods {}, .Reroll)
+    v.key(.Char { ch: 'm' }, ui.Mods {}, .Mutate)
+    v.key(.Char { ch: 'p' }, ui.Mods {}, .Replay)
+    v.key(.Char { ch: 'b' }, ui.Mods {}, .Rite)
+    v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo)
+    v.key(.Char { ch: 's' }, ui.Mods { cmd: true }, .Export)
+    let bg = v.style(ui.Style { bg: .Some(pal.bg) })
+    v.row("root", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
+        let clip = v.style(ui.Style { bg: .Some(pal.bg), clip_children: true })
+        v.col("left", ui.Box { w: .Fixed { pt: stage.w }, h: .Fill }) { mut v =>
+        v.stack("stage", ui.Box { w: .Fill, h: .Fixed { pt: stage.h - BAR_H }, style: clip }) { mut v =>
+            v.on_drag { ev =>
+                let p = P { x: (ev.x - ev.rect.x - pose.x) / pose.k, y: (ev.y - ev.rect.y - pose.y) / pose.k }
+                match ev.kind {
+                    .Start => .Some(Msg.PenDown(p))
+                    .Move => .Some(Msg.PenMove(p))
+                    .End => .Some(Msg.PenUp)
+                    .Cancel => .Some(Msg.PenDrop)
+                }
+            }
+            v.describe_label("Stage")
+            s.board.show(mut v)
+            let segs: Vec<Seg> = []
+            guides(s, pal, pose, mut segs)
+            paint(mut v, segs, stage)
+            let foot = if s.note_left > 0.0 { s.note } else if s.cfg.form is .Blank && s.marks.is_empty() && s.word.is_empty() { "Draw a line. It becomes the spine." } else { "" }
+            if !foot.is_empty() {
+                let st = v.style(ui.Style { color: .Some(pal.soft), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+                v.col("foot", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets.all(20.0) }) { mut v =>
+                    v.text("note", foot, st)
+                }
+            }
+        }
+        bar(s, mut v, pal)
+        }
+        panel(s, mut v, pal, theme)
+    }
+}
+
+/// The mirror axes, and the hand's own line under every copy.
+priv fn guides(s: State, pal: Palette, pose: Pose, mut segs: Vec<Seg>) {
+    let mirror = s.cfg.sym % 10
+    let busy = !s.pen.is_empty()
+    if busy || (s.cfg.form is .Blank && s.marks.is_empty() && s.word.is_empty()) {
+        let faint = ui.Color.mix_srgb(pal.bg, pal.ink, 0.22)
+        for a in 0..std.num.min<u64>(mirror, 2) {
+            for i in 0..60u64 {
+                let t = lerp(-1.04, 1.04, i.to_f32() / 60.0)
+                let p = if a == 0 { P { x: pose.x, y: pose.y + t * pose.k } } else { P { x: pose.x + t * pose.k, y: pose.y } }
+                let q = if a == 0 { P { x: p.x, y: p.y + 6.0 } } else { P { x: p.x + 6.0, y: p.y } }
+                segs.push(Seg { a: p, c: P.lerp(p, q, 0.5), b: q, w: 1.0, ink: faint })
+            }
+        }
+        for t in 0..s.cfg.sym / 10 {
+            if s.cfg.sym / 10 < 2 { break }
+            let e = turned(P { x: 0.0, y: -1.04 }, t, s.cfg.sym / 10 * 10)
+            let p = P { x: pose.x, y: pose.y }
+            let q = P { x: pose.x + e.x * pose.k, y: pose.y + e.y * pose.k }
+            segs.push(Seg { a: p, c: P.lerp(p, q, 0.5), b: q, w: 1.0, ink: faint })
+        }
+    }
+    if !busy && s.tab is .Tattoo { if s.report is .Some(r) { for i in 0..std.num.min<u64>(r.flaws.len(), 160) {
+        let e = r.flaws[i]
+        ring(mut segs, pose, e.p, e.r * pose.k + 7.0, if e.gap { gap_ink(pal) } else { pal.hot })
+    } } }
+    if !busy { return }
+    for c in 0..copies(s.cfg.sym) {
+        let w: f32 = if c == 0 { 2.0 } else { 1.0 }
+        if s.tool is .Pull || s.tool is .Eye {
+            // A ring for how far the tool reaches.
+            let o = turned(s.pen[0], c, s.cfg.sym)
+            let r = if s.tool is .Pull { pull_reach(s.size) * 0.7 } else { P.dist(s.pen[0], s.pen[s.pen.len() - 1]) }
+            for i in 0..40u64 {
+                let a = std.f32.TAU * i.to_f32() / 40.0
+                let b = a + std.f32.TAU / 60.0
+                let p = P { x: pose.x + (o.x + std.f32.cos(a) * r) * pose.k, y: pose.y + (o.y + std.f32.sin(a) * r) * pose.k }
+                let q = P { x: pose.x + (o.x + std.f32.cos(b) * r) * pose.k, y: pose.y + (o.y + std.f32.sin(b) * r) * pose.k }
+                segs.push(Seg { a: p, c: P.lerp(p, q, 0.5), b: q, w, ink: pal.hot })
+            }
+            continue
+        }
+        // Only the last of it: the art itself shows the rest.
+        for i in std.num.max<u64>(s.pen.len(), 13) - 12..s.pen.len() {
+            let a = turned(s.pen[i - 1], c, s.cfg.sym)
+            let b = turned(s.pen[i], c, s.cfg.sym)
+            let p = P { x: pose.x + a.x * pose.k, y: pose.y + a.y * pose.k }
+            let q = P { x: pose.x + b.x * pose.k, y: pose.y + b.y * pose.k }
+            segs.push(Seg { a: p, c: P.lerp(p, q, 0.5), b: q, w, ink: pal.hot })
+        }
+    }
+}
+
+/// A circle of `r` points round `at`.
+priv fn ring(mut segs: Vec<Seg>, pose: Pose, at: P, r: f32, ink: ui.Color) {
+    let c = P { x: pose.x + at.x * pose.k, y: pose.y + at.y * pose.k }
+    let n: u64 = 10
+    let out = r / std.f32.cos(std.f32.PI / n.to_f32())
+    for i in 0..n {
+        let a = std.f32.TAU * i.to_f32() / n.to_f32()
+        let h = std.f32.PI / n.to_f32()
+        segs.push(Seg {
+            a: P { x: c.x + std.f32.cos(a) * r, y: c.y + std.f32.sin(a) * r }
+            c: P { x: c.x + std.f32.cos(a + h) * out, y: c.y + std.f32.sin(a + h) * out }
+            b: P { x: c.x + std.f32.cos(a + 2.0 * h) * r, y: c.y + std.f32.sin(a + 2.0 * h) * r }
+            w: 1.5, ink
+        })
+    }
+}
+
+/// The tools, what a spine grows, and how big.
+priv fn bar(s: State, mut v: ui.View<Msg>, pal: Palette) {
+    let st = v.style(ui.Style { bg: .Some(pal.panel), pad: ui.Insets.xy(16.0, 12.0) })
+    let tool_ix: u64 = 0
+    for i in 0..6u64 { if TOOLS[i] == s.tool { tool_ix = i } }
+    let grow_ix: u64 = 0
+    for i in 0..5u64 { if GROWERS[i] == s.grower { grow_ix = i } }
+    v.row("bar", ui.Box { w: .Fill, h: .Fixed { pt: BAR_H }, gap: 12.0, align: .Center, style: st }) { mut v =>
+        v.row("tools", ui.Box { w: .Fixed { pt: 6.0 * TOOL_W + 20.0 }, gap: 4.0 }) { mut v =>
+            for i in 0..6u64 { pick(s, mut v, pal, AT_TOOL + i, TOOL_NAMES[i], i == tool_ix, .PickTool(i)) }
+        }
+        v.row("growers", ui.Box { w: .Fixed { pt: 5.0 * s.pic_w(AT_GROW) + 16.0 }, gap: 4.0 }) { mut v =>
+            for i in 0..5u64 { pick(s, mut v, pal, AT_GROW + i, GROWER_NAMES[i], s.tool is .Spine && i == grow_ix, .PickGrower(i)) }
+        }
+        if !(s.tool is .Erase) {
+            let name = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(12.5, ui.FACE_MEDIUM) })
+            v.text_box("size_name", "Size", .Fixed { pt: 28.0 }, .Hug, name)
+            number(s, mut v, pal, .Pen, "Size", "%")
+        }
+    }
+}
+
+priv fn panel(s: State, mut v: ui.View<Msg>, pal: Palette, theme: ui.tokens.Theme) {
+    let side = v.style(ui.Style { bg: .Some(pal.panel), pad: ui.Insets.xy(20.0, 18.0) })
+    v.scroll("panel", ui.Box { w: .Fixed { pt: PANEL_W }, h: .Fill, gap: 13.0, style: side }) { mut v =>
+        v.stack("title", ui.Box { w: .Fixed { pt: FIELD_W }, h: .Fixed { pt: TITLE_H } }) { mut v =>
+            v.describe_label("Sigil")
+            s.title.show(mut v)
+        }
+        let tab_ix: u64 = 0
+        for i in 0..3u64 { if TABS[i] == s.tab { tab_ix = i } }
+        ui.kit.segments(mut v, "tabs", ["Design", "Style", "Tattoo"], tab_ix, FIELD_W, theme) { i => Msg.PickTab(i) }
+        match s.tab {
+            .Design => design_tab(s, mut v, pal, theme)
+            .Style => style_tab(s, mut v, pal, theme)
+            .Tattoo => tattoo_tab(s, mut v, pal, theme)
+        }
+    }
+}
+
+priv fn design_tab(s: State, mut v: ui.View<Msg>, pal: Palette, theme: ui.tokens.Theme) {
+        v.col("forms", ui.Box { gap: 8.0 }) { mut v =>
+            for r in 0..2u64 {
+                v.row_ix(r, ui.Box { gap: 8.0 }) { mut v =>
+                    for q in 0..4u64 { if r * 4 + q < FORMS.len() { tile(s, mut v, pal, r * 4 + q) } }
+                }
+            }
+        }
+
+        v.col("sliders", ui.Box { gap: 6.0 }) { mut v =>
+            let names: [str; 6] = ["Growth", "Thorns", "Curl", "Weight", "Flow", "Chaos"]
+            let small = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(12.5, ui.FACE_MEDIUM) })
+            for i in 0..6u64 {
+                v.row_ix(i, ui.Box { align: .Center }) { mut v =>
+                    v.text_box("name", names[i], .Fixed { pt: 66.0 }, .Hug, small)
+                    ui.kit.slider(mut v, "bar", names[i], s.slider(i), ui.kit.SliderSpec { width: FIELD_W - 66.0 }, theme) { x => Msg.Slide { which: i, to: x } }
+                }
+            }
+        }
+
+        let axes = std.num.min<u64>(s.cfg.sym % 10, 2)
+        choices(s, mut v, pal, "Mirror", AT_MIRROR, ["Off", "One axis", "Two axes"], axes) { i => Msg.PickMirror(i) }
+        let turn_ix: u64 = 0
+        for i in 0..6u64 { if TURNS[i] == s.cfg.sym / 10 { turn_ix = i } }
+        choices(s, mut v, pal, "Turn", AT_TURN, ["Off", "3", "4", "5", "6", "8"], turn_ix) { i => Msg.PickTurn(i) }
+        v.col("acts", ui.Box { gap: 8.0 }) { mut v =>
+            v.row("a", ui.Box { gap: 8.0 }) { mut v =>
+                act(mut v, pal, "reroll", "Reroll", false, .Reroll)
+                act(mut v, pal, "mutate", "Mutate", false, .Mutate)
+                act(mut v, pal, "undo", "Undo", false, .Undo)
+            }
+            v.row("b", ui.Box { gap: 8.0 }) { mut v =>
+                act(mut v, pal, "clear", "Clear", false, .Clear)
+                act(mut v, pal, "export", "Save SVG", false, .Export)
+            }
+            v.row("c", ui.Box {}) { mut v =>
+                act(mut v, pal, "rite", "Bind an intention", true, .Rite)
+            }
+        }
+}
+
+priv fn style_tab(s: State, mut v: ui.View<Msg>, pal: Palette, theme: ui.tokens.Theme) {
+        let line_ix: u64 = 0
+        for i in 0..3u64 { if LINES[i] == s.line { line_ix = i } }
+        choices(s, mut v, pal, "Line", AT_LINE, ["Solid", "Outline", "Liquid"], line_ix) { i => Msg.PickLine(i) }
+        let skin_ix: u64 = 0
+        for i in 0..5u64 { if SKINS[i] == s.skin { skin_ix = i } }
+        choices(s, mut v, pal, "Skin", AT_SKIN, SKIN_NAMES, skin_ix) { i => Msg.PickSkin(i) }
+
+}
+
+/// A number that can be typed, or stepped with the buttons beside it.
+priv fn number(s: State, mut v: ui.View<Msg>, pal: Palette, which: Num, name: str, unit: str) {
+    let btn = v.style(ui.Style {
+        bg: .Some(ui.Color.mix_srgb(pal.panel, pal.ink, 0.07)), hover_bg: .Some(ui.Color.mix_srgb(pal.panel, pal.ink, 0.15))
+        color: .Some(pal.text), radius: 3.0, font: ui.Font.aligned(15.0, ui.FACE_MEDIUM, .Center), pad: ui.Insets.xy(0.0, 3.0)
+    })
+    let box = v.style(ui.Style {
+        bg: .Some(ui.Color.mix_srgb(pal.panel, pal.ink, 0.04)), color: .Some(pal.text), radius: 3.0
+        border_w: 1.0, border: .Some(ui.Color.mix_srgb(pal.panel, pal.ink, 0.22))
+        font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), pad: ui.Insets.xy(4.0, 4.0)
+    })
+    let small = v.style(ui.Style { color: .Some(pal.soft), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
+    let typing = if s.typing is .Some(n) { n == which } else { false }
+    v.row(name, ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        v.button_box("less", "\u{2212}", .Fixed { pt: 26.0 }, .Fixed { pt: 28.0 }, btn, .Step { which, up: false })
+        v.field("value", name, if typing { s.typed } else { tenth(s.num(which)) }, ui.FieldSpec { w: .Fixed { pt: 50.0 }, h: .Fixed { pt: 28.0 }, style: box }) { move t => Msg.Type { which, text: move t } }
+        v.on_key(.Enter, ui.Mods {}, .Typed)
+        v.button_box("more", "+", .Fixed { pt: 26.0 }, .Fixed { pt: 28.0 }, btn, .Step { which, up: true })
+        v.text_box("unit", unit, .Fixed { pt: 22.0 }, .Hug, small)
+    }
+}
+
+/// A named number across the panel.
+priv fn dial(s: State, mut v: ui.View<Msg>, pal: Palette, which: Num, name: str, unit: str) {
+    let small = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(12.5, ui.FACE_MEDIUM) })
+    v.row("${name} row", ui.Box { align: .Center }) { mut v =>
+        v.text_box("name", name, .Fixed { pt: FIELD_W - 136.0 }, .Hug, small)
+        number(s, mut v, pal, which, name, unit)
+    }
+}
+
+/// `x` with one decimal.
+pub fn tenth(x: f32) -> str {
+    let n = std.f32.round(x * 10.0).to_u64()
+    if n % 10 == 0 { "${n / 10}" } else { "${n / 10}.${n % 10}" }
+}
+
+priv fn heading(mut v: ui.View<Msg>, pal: Palette, text: str) {
+    let st = v.style(ui.Style { color: .Some(pal.ink), font: ui.Font.sized(15.0, ui.FACE_MEDIUM) })
+    v.text(text, text, st)
+}
+
+/// The colour of the rings round gaps; thin lines take the palette's hot ink.
+priv fn gap_ink(pal: Palette) -> ui.Color { if pal.light { rgb(0x1B4FD6) } else { rgb(0x5FB2FF) } }
+
+priv fn tattoo_tab(s: State, mut v: ui.View<Msg>, pal: Palette, theme: ui.tokens.Theme) {
+    let line = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    dial(s, mut v, pal, .Tall, "Height on the body", "cm")
+    heading(mut v, pal, "Will it hold?")
+    dial(s, mut v, pal, .Line, "Thinnest line", "mm")
+    dial(s, mut v, pal, .Gap, "Smallest gap", "mm")
+    v.col("found", ui.Box { gap: 6.0 }) { mut v =>
+        match s.report {
+            .None => v.text("wait", "Checking", line)
+            .Some(r) => {
+                let thin = r.count(false)
+                let tight = r.count(true)
+                if thin + tight == 0 { v.text("sound", "Every line and gap holds at this size.", line) }
+                if thin > 0 {
+                    let st = v.style(ui.Style { color: .Some(pal.hot), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+                    v.text("thin", if thin == 1 { "1 line is too thin" } else { "$thin lines are too thin" }, st)
+                }
+                if tight > 0 {
+                    let st = v.style(ui.Style { color: .Some(gap_ink(pal)), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+                    v.text("tight", if tight == 1 { "1 gap could close" } else { "$tight gaps could close" }, st)
+                }
+                if thin + tight > 0 { v.row("fix", ui.Box {}) { mut v => act(mut v, pal, "mend", "Fix them", true, .Mend) } }
+            }
+        }
+        let hint = v.style(ui.Style { color: .Some(pal.soft), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+        v.text_box("ask", "Ask your artist for these two limits.", .Fill, .Hug, hint)
+    }
+}
+
+/// A titled row of picture buttons.
+priv fn choices(s: State, mut v: ui.View<Msg>, pal: Palette, name: str, from: u64, labels: [str], on: u64, to: |u64| -> Msg) {
+    let st = v.style(ui.Style { color: .Some(pal.soft), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    v.col(name, ui.Box { gap: 4.0 }) { mut v =>
+        v.text("name", name, st)
+        v.row("all", ui.Box { gap: (FIELD_W - s.pic_w(from) * labels.len().to_f32()) / (labels.len() - 1).to_f32() }) { mut v =>
+            for i in 0..labels.len() { pick(s, mut v, pal, from + i, labels[i], i == on, to(i)) }
+        }
+    }
+}
+
+priv fn State.pic_w(s: State, i: u64) -> f32 { if i < s.samples.len() { s.samples[i].w } else { 40.0 } }
+
+/// A button that is a picture of what it does, with its name small underneath.
+priv fn pick(s: State, mut v: ui.View<Msg>, pal: Palette, i: u64, name: str, on: bool, move msg: Msg) {
+    if i >= s.samples.len() { return }
+    let a = s.samples[i]
+    let frame = v.style(ui.Style {
+        radius: 4.0, clip_children: true, bg: .Some(pal.panel)
+        border_w: if on { 2.0 } else { 1.0 }, border: .Some(if on { pal.hot } else { ui.Color.mix_srgb(pal.panel, pal.ink, 0.14) })
+        hover_border: .Some(if on { pal.hot } else { ui.Color.mix_srgb(pal.panel, pal.ink, 0.40) })
+    })
+    let word = v.style(ui.Style { color: .Some(if on { pal.text } else { pal.soft }), font: ui.Font.aligned(10.5, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, .Center) })
+    v.col(name, ui.Box { w: .Fixed { pt: a.w }, gap: 4.0 }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(name)
+        v.stack("pic", ui.Box { w: .Fixed { pt: a.w }, h: .Fixed { pt: a.h }, style: frame }) { mut v => s.pics[i].show(mut v) }
+        v.text_box("name", name, .Fill, .Hug, word)
+    }
+}
+
+/// A button in the sigil's own ink; `loud` fills it.
+priv fn act(mut v: ui.View<Msg>, pal: Palette, key: str, label: str, loud: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(if loud { pal.ink } else { ui.Color.mix_srgb(pal.panel, pal.ink, 0.07) })
+        hover_bg: .Some(if loud { pal.hot } else { ui.Color.mix_srgb(pal.panel, pal.ink, 0.15) })
+        color: .Some(if loud { pal.bg } else { pal.text })
+        radius: 3.0
+        font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
+        pad: ui.Insets.xy(10.0, 8.0)
+    })
+    v.button_box(key, label, .Fill, .Fixed { pt: if loud { 40.0 } else { 33.0 } }, st, move msg)
+}
+
+/// A tile's ink and ground.
+priv fn tile_inks(pal: Palette, on: bool) -> (ui.Color, ui.Color) {
+    if on { (pal.panel, pal.ink) } else { (pal.ink, ui.Color.mix_srgb(pal.panel, pal.ink, 0.05)) }
+}
+
+/// A form, shown as a small sigil of its own.
+priv fn tile(s: State, mut v: ui.View<Msg>, pal: Palette, i: u64) {
+    let on = s.word.is_empty() && s.cfg.form == FORMS[i]
+    let side: f32 = 58.0
+    let st = v.style(ui.Style {
+        radius: 3.0, clip_children: true
+        bg: .Some(if on { pal.ink } else { ui.Color.mix_srgb(pal.panel, pal.ink, 0.05) })
+    })
+    let (ink, _) = tile_inks(pal, on)
+    v.stack(FORM_NAMES[i], ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side + 14.0 }, style: st }) { mut v =>
+        v.on_click(.PickForm(i))
+        v.describe_label(FORM_NAMES[i])
+        s.tiles[i].show(mut v)
+        let name = v.style(ui.Style { color: .Some(if on { pal.panel } else { pal.text }), font: ui.Font.aligned(11.0, ui.FACE_MEDIUM, .Center) })
+        v.col("label", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 5.0 } }) { mut v =>
+            v.text_box("name", FORM_NAMES[i], .Fill, .Hug, name)
+        }
+    }
+}
