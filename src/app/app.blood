@@ -959,14 +959,37 @@ priv fn atoms_tab(s: State, mut v: ui.View<Msg>, pal: Palette) {
     v.text_box("next", "Choose Yours below and draw a line on the stage. With several atoms saved, they take turns.", .Fill, .Hug, line)
 }
 
-/// Atom `i` as strokes: its root at `foot`, `size` points long.
-priv fn atom_segs(s: State, i: u64, foot: P, size: f32, ink: ui.Color, mut segs: Vec<Seg>) {
-    if i >= s.own.len() { return }
+/// Where a thorn sits in a box `w` by `h` with `edge` points clear all round: its root, and how many
+/// points one of its units is. The whole shape is centred, wherever its root is.
+pub fn Thorn.fit(t: Thorn, w: f32, h: f32, edge: f32) -> (P, f32) {
+    let lo = P { x: 0.0, y: 0.0 }
+    let hi = lo
+    for p in t.pts {
+        lo = P { x: std.f32.min(lo.x, p.x), y: std.f32.min(lo.y, p.y) }
+        hi = P { x: std.f32.max(hi.x, p.x), y: std.f32.max(hi.y, p.y) }
+    }
+    let k = std.f32.min((w - 2.0 * edge) / std.f32.max(hi.x - lo.x, 0.2), (h - 2.0 * edge) / std.f32.max(hi.y - lo.y, 0.2))
+    (P { x: w * 0.5 - (lo.x + hi.x) * 0.5 * k, y: h * 0.5 - (lo.y + hi.y) * 0.5 * k }, k)
+}
+
+/// Atom `i` in a box `w` by `h`, on the piece of line it grows from; an empty slot is only the line.
+priv fn atom_segs(s: State, i: u64, w: f32, h: f32, edge: f32, ink: ui.Color, mut segs: Vec<Seg>) {
+    let have = i < s.own.len() && !s.own[i].pts.is_empty()
+    let (root, k): (P, f32) = if have { s.own[i].fit(w, h, edge) } else { (P { x: w * 0.5, y: h - edge }, 1.0) }
+    let half = w * (if have { 0.16 } else { 0.38 })
+    segs.push(Seg { a: P { x: std.f32.max(root.x - half, 4.0), y: root.y }, c: root, b: P { x: std.f32.min(root.x + half, w - 4.0), y: root.y }, w: std.f32.max(h * 0.008, 1.0), ink, flat: true })
+    if !have { return }
     let n = s.own[i].pts.len()
-    for q in 1..std.num.max<u64>(n, 1) {
-        let a = P { x: foot.x + s.own[i].pts[q - 1].x * size, y: foot.y + s.own[i].pts[q - 1].y * size }
-        let b = P { x: foot.x + s.own[i].pts[q].x * size, y: foot.y + s.own[i].pts[q].y * size }
-        segs.push(Seg { a, c: P.lerp(a, b, 0.5), b, w: 1.0 + size * 0.10 * Prof.Horn.at((q.to_f32() - 0.5) / n.to_f32()), ink })
+    let size = std.f32.min(w, h) * 0.075
+    for q in 0..n {
+        let c = s.own[i].pts[q]
+        // From halfway to the last point to halfway to the next, so the line has no corners.
+        let a = P.lerp(s.own[i].pts[if q == 0 { 0 } else { q - 1 }], c, 0.5)
+        let b = P.lerp(c, s.own[i].pts[std.num.min<u64>(q + 1, n - 1)], 0.5)
+        segs.push(Seg {
+            a: P { x: root.x + a.x * k, y: root.y + a.y * k }, c: P { x: root.x + c.x * k, y: root.y + c.y * k }, b: P { x: root.x + b.x * k, y: root.y + b.y * k }
+            w: 1.0 + size * Prof.Horn.at(q.to_f32() / n.to_f32()), ink
+        })
     }
 }
 
@@ -991,15 +1014,16 @@ priv fn pad(s: State, mut v: ui.View<Msg>, pal: Palette) {
         }
         v.describe_label("Atom pad")
         let segs: Vec<Seg> = []
-        let floor = PAD_H - 28.0
-        segs.push(Seg { a: P { x: 28.0, y: floor }, c: P { x: 28.0, y: floor }, b: P { x: FIELD_W - 28.0, y: floor }, w: 2.0, ink: pal.ink, flat: true })
         if s.pad < PADS {
+            // The line it stands on follows wherever the pen came down.
+            let y = s.pad_line[0].y * PAD_H
+            segs.push(Seg { a: P { x: 28.0, y }, c: P { x: 28.0, y }, b: P { x: FIELD_W - 28.0, y }, w: 2.0, ink: pal.ink, flat: true })
             for q in 1..s.pad_line.len() {
                 let a = P { x: s.pad_line[q - 1].x * PAD_H, y: s.pad_line[q - 1].y * PAD_H }
                 let b = P { x: s.pad_line[q].x * PAD_H, y: s.pad_line[q].y * PAD_H }
                 segs.push(Seg { a, c: P.lerp(a, b, 0.5), b, w: 4.0, ink: pal.hot })
             }
-        } else { atom_segs(s, s.slot, P { x: FIELD_W * 0.5, y: floor }, 168.0, pal.ink, mut segs) }
+        } else { atom_segs(s, s.slot, FIELD_W, PAD_H, 34.0, pal.ink, mut segs) }
         paint(mut v, segs, ui.Size { w: FIELD_W, h: PAD_H })
     }
 }
@@ -1014,8 +1038,7 @@ priv fn slot(s: State, mut v: ui.View<Msg>, pal: Palette, i: u64) {
         v.describe_label("Atom ${i + 1}")
         v.stack("pic", ui.Box { w: .Fixed { pt: 80.0 }, h: .Fixed { pt: 64.0 }, style: box }) { mut v =>
             let segs: Vec<Seg> = []
-            segs.push(Seg { a: P { x: 14.0, y: 54.0 }, c: P { x: 14.0, y: 54.0 }, b: P { x: 66.0, y: 54.0 }, w: 1.0, ink: pal.ink, flat: true })
-            atom_segs(s, i, P { x: 40.0, y: 54.0 }, 44.0, pal.ink, mut segs)
+            atom_segs(s, i, 80.0, 64.0, 11.0, pal.ink, mut segs)
             paint(mut v, segs, ui.Size { w: 80.0, h: 64.0 })
         }
         v.text_box("name", if full { "Atom ${i + 1}" } else { "Empty" }, .Fill, .Hug, word)

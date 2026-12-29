@@ -156,3 +156,21 @@ test "the demo arm is skin in the middle and wall at the sides, in every tone" {
         assert red > 0.75 && red < 1.12
     }
 }
+
+test "an atom is shown whole and in the middle, whichever way it runs from its root" {
+    for tip in [P { x: 0.0, y: -1.0 }, P { x: 1.4, y: -0.2 }, P { x: -0.9, y: 0.3 }, P { x: 0.2, y: 1.2 }] {
+        let t = read_thorn([P { x: 0.0, y: 0.0 }, P { x: tip.x * 0.5 + 0.1, y: tip.y * 0.5 - 0.1 }, tip])
+        for (w, h, edge) in [(256.0f32, 250.0f32, 34.0f32), (80.0f32, 64.0f32, 11.0f32)] {
+            let (root, k) = t.fit(w, h, edge)
+            let lo = root
+            let hi = root
+            for p in t.pts {
+                let q = P { x: root.x + p.x * k, y: root.y + p.y * k }
+                lo = P { x: std.f32.min(lo.x, q.x), y: std.f32.min(lo.y, q.y) }
+                hi = P { x: std.f32.max(hi.x, q.x), y: std.f32.max(hi.y, q.y) }
+            }
+            assert lo.x > edge - 0.1 && lo.y > edge - 0.1 && hi.x < w - edge + 0.1 && hi.y < h - edge + 0.1
+            assert std.f32.abs(lo.x + hi.x - w) < 0.1 && std.f32.abs(lo.y + hi.y - h) < 0.1
+        }
+    }
+}

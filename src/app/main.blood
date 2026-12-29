@@ -93,7 +93,7 @@ priv fn opened(o: Opts) -> State {
     }
     if o.thorns {
         // Three drawn thorns, to look at what they grow into.
-        s.own = [read_thorn([P { x: 0.0, y: 0.0 }, P { x: 0.05, y: -0.4 }, P { x: 0.35, y: -0.6 }, P { x: 0.55, y: -0.3 }]), read_thorn([P { x: 0.0, y: 0.0 }, P { x: 0.12, y: -0.3 }, P { x: -0.10, y: -0.6 }, P { x: 0.10, y: -1.0 }]), Thorn {}]
+        s.own = [read_thorn([P { x: 0.0, y: 0.0 }, P { x: 0.02, y: -0.35 }, P { x: 0.10, y: -0.42 }, P { x: 0.6, y: -0.38 }, P { x: 0.62, y: 0.0 }]), read_thorn([P { x: 0.0, y: 0.0 }, P { x: 0.12, y: -0.3 }, P { x: -0.10, y: -0.6 }, P { x: 0.10, y: -1.0 }]), read_thorn([P { x: 0.0, y: 0.0 }, P { x: 0.05, y: 0.4 }, P { x: 0.5, y: 0.5 }, P { x: 0.5, y: 0.0 }])]
         s.rebuild()
     }
     s.tab = o.tab
