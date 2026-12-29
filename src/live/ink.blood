@@ -8,17 +8,37 @@ pub enum Line { Solid, Outline, Liquid }
 pub enum Skin { Skin, Paper, Void, Stencil, Blood }
 
 @derive(Copy)
-pub struct Palette { bg: ui.Color, ink: ui.Color, soft: ui.Color, hot: ui.Color, text: ui.Color, panel: ui.Color, light: bool }
+pub struct Palette { bg: ui.Color, ink: ui.Color, soft: ui.Color, hot: ui.Color, text: ui.Color, panel: ui.Color, light: bool, quiet: ui.Color, sheen: f32 = 0.0 }
+
+/// The Monk Skin Tone scale: ten tones from light to deep, made by Ellis Monk to cover people evenly.
+pub const TONES: u64 = 10
+pub fn tone(i: u64) -> ui.Color {
+    let all: [u32; 10] = [0xF6EDE4, 0xF3E7DB, 0xF7EAD0, 0xEADABA, 0xD7BD96, 0xA07E56, 0x825C43, 0x604134, 0x3A312A, 0x292420]
+    rgb(all[std.num.min<u64>(i, 9)])
+}
+
+/// Everything drawn on skin of `i`th tone. The controls stay light for all of them; only what lies
+/// on the skin itself changes.
+pub fn skin_palette(i: u64) -> Palette {
+    let bg = tone(i)
+    let deep = ramp(i.to_f32(), 5.0, 8.0)
+    let light = i < 6
+    let quiet = ui.Color.mix_srgb(bg, if light { rgb(0x17161A) } else { rgb(0xFFFFFF) }, 0.62)
+    Palette {
+        bg, ink: if i < 7 { rgb(0x17161A) } else { rgb(0x070608) }, soft: rgb(0x6A615C), hot: if light { rgb(0xA3121C) } else { rgb(0xD62A35) }
+        text: rgb(0x201C1A), panel: ui.Color.mix_srgb(bg, rgb(0xFFFFFF), lerp(0.55, 0.84, ramp(i.to_f32(), 3.0, 9.0))), light: true, quiet, sheen: deep * 0.9
+    }
+}
 
 pub fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
 
 pub fn Skin.palette(s: Skin) -> Palette {
     match s {
-        .Skin => Palette { bg: rgb(0xD8AE95), ink: rgb(0x17161A), soft: rgb(0x6E5145), hot: rgb(0xA3121C), text: rgb(0x201A18), panel: rgb(0xEBDCD2), light: true }
-        .Paper => Palette { bg: rgb(0xE9E8EC), ink: rgb(0x0E0E11), soft: rgb(0x6B6A72), hot: rgb(0xB3151D), text: rgb(0x0E0E11), panel: rgb(0xF5F4F7), light: true }
-        .Void => Palette { bg: rgb(0x08080A), ink: rgb(0xECEBF0), soft: rgb(0x85838D), hot: rgb(0xFF2B3D), text: rgb(0xECEBF0), panel: rgb(0x111114), light: false }
-        .Stencil => Palette { bg: rgb(0xEDEAF2), ink: rgb(0x43269A), soft: rgb(0x6E5F9C), hot: rgb(0xD11B6A), text: rgb(0x2C1A66), panel: rgb(0xF6F4F9), light: true }
-        .Blood => Palette { bg: rgb(0x0C0405), ink: rgb(0xD5142B), soft: rgb(0x9A5A60), hot: rgb(0xFFD9C7), text: rgb(0xF3CFC9), panel: rgb(0x160809), light: false }
+        .Skin => skin_palette(4)
+        .Paper => Palette { bg: rgb(0xE9E8EC), ink: rgb(0x0E0E11), soft: rgb(0x6B6A72), hot: rgb(0xB3151D), text: rgb(0x0E0E11), panel: rgb(0xF5F4F7), light: true, quiet: rgb(0x6B6A72) }
+        .Void => Palette { bg: rgb(0x08080A), ink: rgb(0xECEBF0), soft: rgb(0x85838D), hot: rgb(0xFF2B3D), text: rgb(0xECEBF0), panel: rgb(0x111114), light: false, quiet: rgb(0x85838D) }
+        .Stencil => Palette { bg: rgb(0xEDEAF2), ink: rgb(0x43269A), soft: rgb(0x6E5F9C), hot: rgb(0xD11B6A), text: rgb(0x2C1A66), panel: rgb(0xF6F4F9), light: true, quiet: rgb(0x6E5F9C) }
+        .Blood => Palette { bg: rgb(0x0C0405), ink: rgb(0xD5142B), soft: rgb(0x9A5A60), hot: rgb(0xFFD9C7), text: rgb(0xF3CFC9), panel: rgb(0x160809), light: false, quiet: rgb(0x9A5A60) }
     }
 }
 

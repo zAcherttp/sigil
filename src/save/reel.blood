@@ -1,0 +1,89 @@
+/// A clip of the art growing: the form first, then every stroke in the order the hand made them.
+namespace sigil
+
+pub const CLIP_W: u32 = 1080u32
+pub const CLIP_H: u32 = 1350u32
+pub const CLIP_FPS: u32 = 60u32
+/// Seconds the finished piece is held for.
+const HOLD: f32 = 2.2
+/// Strokes are sped up to fit in this many seconds.
+const LONGEST: f32 = 12.0
+
+pub struct Reel {
+    path: str
+    cfg: Cfg
+    marks: Vec<Mark> = []
+    /// The art as far as it has been drawn.
+    now: Design = Design {}
+    base: Option<Length> = Option.None
+    whole: Option<Design> = Option.None
+    /// The art as it is in the app, mends included, for the end.
+    last: Design = Design {}
+    lay: Lay = Lay {}
+    look: Look
+    board: Board = Board {}
+    /// Seconds for the form to grow, then for each stroke.
+    form_time: f32 = 0.0
+    times: Vec<f32> = []
+    at: u64 = 0
+    /// Marks already finished.
+    done: u64 = 0
+    total: u64 = 1
+}
+
+/// Sets a clip up. `base` is the art without any marks.
+pub fn Reel.new(path: str, cfg: Cfg, move base: Design, marks: Vec<Mark>, last: Design, lay: Lay, line: Line, pal: Palette) -> Reel {
+    let r = Reel { path: path.clone(), cfg, marks: copy_marks(marks), last: last.twin(), lay: lay.twin(), look: Look { line, pal } }
+    if !base.work.blades.is_empty() { r.form_time = 3.2 }
+    let sum: f32 = 0.0
+    for m in marks { let t = std.num.clamp<f32>(path_len(m.pts) * 1.1, 0.35, 2.6); r.times.push(t); sum += t }
+    if sum > LONGEST { for i in 0..r.times.len() { r.times[i] = r.times[i] * LONGEST / sum } }
+    r.now = move base
+    r.total = ((r.form_time + std.f32.min(sum, LONGEST) + HOLD) * CLIP_FPS.to_f32()).to_u64()
+    move r
+}
+
+/// Takes the unfinished stroke off again.
+priv fn Reel.undo_live(mut r: Reel) {
+    if r.whole is .Some(_) {
+        if (move std.mem.replace(mut r.whole, .None)) is .Some(d) { r.now = d.twin(); r.whole = .Some(move d) }
+    } else if r.base is .Some(n) { r.now.trim(n) }
+}
+
+/// Moves the drawing on to frame `at` and paints it.
+pub fn Reel.step(mut r: Reel, photo: Photo, bg: ui.Color, fire: Fire) needs { std.tasks.Tasks } {
+    let t = r.at.to_f32() / CLIP_FPS.to_f32()
+    let w = CLIP_W.to_f32() * 0.5
+    let h = CLIP_H.to_f32() * 0.5
+    let settled: u64 = 0
+    r.look.clock = t
+    r.look.grown = if r.form_time > 0.0 { ramp(t / r.form_time, 0.0, 1.0) } else { 1.0 }
+    let from = r.form_time
+    for i in 0..r.done { from += r.times[i] }
+    // Finish every stroke whose time is up, then draw what there is of the next.
+    while r.done < r.marks.len() && t >= from + r.times[r.done] {
+        r.undo_live()
+        r.now.add(r.cfg, r.marks[r.done], r.done, false)
+        r.base = .None
+        r.whole = .None
+        from += r.times[r.done]
+        r.done += 1
+    }
+    settled = r.now.bounds.len()
+    if r.done < r.marks.len() && t >= from {
+        let m = r.marks[r.done].duplicate()
+        let part = (m.pts.len().to_f32() * ramp((t - from) / r.times[r.done], -0.35, 1.0)).to_u64()
+        m.pts.truncate(std.num.clamp<u64>(part, 2, m.pts.len()))
+        r.undo_live()
+        if m.tool is .Pull && r.whole is .None { r.whole = .Some(r.now.twin()) }
+        if r.base is .None { r.base = .Some(r.now.length()) }
+        settled = r.now.bounds.len()
+        if path_len(m.pts) > 0.06 || m.tool is .Pull || m.tool is .Eye { r.now.add(r.cfg, m, r.done, true) }
+    }
+    r.board.aim(View { x: w * 0.5, y: h * 0.5, k: w * 0.5 - 24.0, w, h, z: 2, web: r.lay.k })
+    let _ = r.board.cover(photo, bg)
+    let over = r.done == r.marks.len() && t >= r.form_time
+    if over { r.now = r.last.twin(); settled = r.now.bounds.len() }
+    if r.lay.on() { let d = r.now.laid(r.lay); r.board.update(d, r.cfg.flow, settled, r.look, .All, fire) } else { r.board.update(r.now, r.cfg.flow, settled, r.look, .All, fire) }
+    r.at += 1
+}

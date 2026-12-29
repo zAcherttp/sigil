@@ -18,7 +18,7 @@ const FEW: u64 = 14
 
 /// Where sigil space sits on the board, in points, and how many pixels a point is.
 @derive(Copy, Eq)
-pub struct View { x: f32, y: f32, k: f32, w: f32, h: f32, z: u64 }
+pub struct View { x: f32, y: f32, k: f32, w: f32, h: f32, z: u64, web: f32 = 1.0 }
 
 /// How the body is painted. Everything but `line` and `pal` can change from frame to frame.
 @derive(Copy)
@@ -80,6 +80,52 @@ pub struct Board {
     /// Tiles poured and painted by the last update, for measuring.
     poured: u64 = 0
     painted: u64 = 0
+    /// A photo to ink onto, already laid out as pixels over all the tiles, and what it was laid for.
+    under: Vec<u8> = []
+    under_key: u64 = 0
+}
+
+/// Puts `p` under the art, or takes it away. Returns whether everything has to be painted again.
+pub fn Board.cover(mut b: Board, p: Photo, bg: ui.Color) -> bool needs { std.tasks.Tasks } {
+    let v = b.view
+    if !p.here() {
+        if b.under_key == 0 { return false }
+        b.under_key = 0
+        b.under = []
+        return true
+    }
+    let key: u64 = 7
+    for x in [p.at.x, p.at.y, p.zoom, p.turn, p.base, v.k, v.w, v.h, v.z.to_f32(), p.w.to_f32(), p.h.to_f32(), bg.r] { key = mix(key, x.to_bits().to_u64()) }
+    key = mix(key, p.px[p.px.len() / 2 + 1].to_u64()) | 1u64
+    if key == b.under_key { return false }
+    b.under_key = key
+    let wide = b.nx * CELLS * v.z
+    let n = wide * b.ny * CELLS * v.z * 4
+    if b.under.len() != n { b.under = Vec.filled<u8>(n, 255u8) }
+    p.spread(v, bg, wide, mut b.under)
+    true
+}
+
+/// The whole picture as RGBA, cut to the stage, with its width and height.
+pub fn Board.page(b: Board) -> (Vec<u8>, u64, u64) {
+    let z = b.view.z
+    let w = (b.view.w * z.to_f32()).to_u64()
+    let h = (b.view.h * z.to_f32()).to_u64()
+    let out = Vec.filled<u8>(w * h * 4, 255u8)
+    let side = CELLS * z
+    for t in b.tiles {
+        let x0 = t.x * side
+        let y0 = t.y * side
+        if t.px.is_empty() || x0 >= w || y0 >= h { continue }
+        let n = std.num.min<u64>(side, w - x0) * 4
+        for y in 0..std.num.min<u64>(side, h - y0) {
+            let from: [u8] = t.px.view_of()[y * side * 4..y * side * 4 + n]
+            let o = ((y0 + y) * w + x0) * 4
+            let to: [u8] = out.items.slice_mut(o, o + n)
+            let _ = std.slice.copy_from<u8>(mut to, from)
+        }
+    }
+    (move out, w, h)
 }
 
 priv fn mix(h: u64, x: u64) -> u64 { std.hash.mix64(h ^ x) }
@@ -119,7 +165,7 @@ pub fn Board.update(mut b: Board, d: Design, flow: f32, settled: u64, look: Look
     let changed = b.sort_blades(d, flow, settled)
     if changed { b.timed = false }
     let wants_time = look.grown < 1.0 || look.charge > 0.0 || look.front >= 0.0
-    let web_pt = web(flow) * v.k
+    let web_pt = web(flow) * v.web * v.k
     if changed {
         let live = settled < d.bounds.len()
         let many: u64 = 0
@@ -140,7 +186,7 @@ pub fn Board.update(mut b: Board, d: Design, flow: f32, settled: u64, look: Look
         if t.pour { b.poured += 1 }
         // Shimmer is too slow to see at half the rate, so tiles take turns.
         let due = match moving { .Still => false, .Shimmer => (t.x + t.y + b.turn) % 2 == 0, .All => true }
-        let go = t.pour || (due && !t.bare) || (hot && fire.reaches(v, t.x, t.y))
+        let go = t.pour || (due && (!t.bare || b.under_key != 0)) || (hot && fire.reaches(v, t.x, t.y))
         b.tiles[i].paint = go
         if go { b.painted += 1 }
     }
@@ -149,10 +195,13 @@ pub fn Board.update(mut b: Board, d: Design, flow: f32, settled: u64, look: Look
         let tw = b.tw
         let th = b.th
         let times = b.times.view_of()
+        let under: [u8] = b.under.view_of()
+        let across = b.nx * CELLS * v.z * 4
         if b.painted <= FEW && !hot {
             for i in 0..b.tiles.len() {
                 if !b.tiles[i].paint { continue }
                 b.tiles[i].shade(v, look, ink, times, tw, th)
+                if !under.is_empty() { b.tiles[i].soak(under, across) }
                 b.tiles[i].sent = false
             }
             return
@@ -160,6 +209,7 @@ pub fn Board.update(mut b: Board, d: Design, flow: f32, settled: u64, look: Look
         std.tasks.par_for_chunks_mut<Tile>(mut b.tiles.items.view_of_mut(), 1) { _, mut part =>
             if part[0].paint {
                 part[0].shade(v, look, ink, times, tw, th)
+                if !under.is_empty() { part[0].soak(under, across) }
                 if hot { fire.glow_on(v, part[0].x, part[0].y, mut part[0].px) }
                 part[0].sent = false
             }
@@ -174,7 +224,7 @@ priv fn Board.sort_blades(mut b: Board, d: Design, flow: f32, settled: u64) -> b
     if n == 0 { return false }
     let sigs = Vec.filled<u64>(n, scramble(flow.to_bits().to_u64()) | 2u64)
     let empty = sigs[0]
-    let more = web(flow) + 3.0 / v.k
+    let more = web(flow) * v.web + 3.0 / v.k
     let olds: Vec<u64> = []
     for q in 0..d.bounds.len() + 1 {
         if q == settled { olds = sigs.clone() }
@@ -465,9 +515,9 @@ priv fn Tile.survey(mut t: Tile) {
 
 /// Every colour a frame needs, worked out once and packed as a pixel. `edge` runs from the ground to
 /// the ink in 256 steps.
-struct Inkwell { bg: u32, ink: u32, hot: u32, rim: u32, char: u32, edge: [u32; 257], metal: [u32; 256], heat: [u32; 256] }
+struct Inkwell { gain: f32, bg: u32, ink: u32, hot: u32, rim: u32, char: u32, edge: [u32; 257], metal: [u32; 256], heat: [u32; 256] }
 
-priv fn pack(c: ui.Color) -> u32 {
+pub fn pack(c: ui.Color) -> u32 {
     let out: u32 = 0u32
     for ch in [c.b, c.g, c.r] {
         let s = if ch <= 0.0031308 { ch * 12.92 } else { 1.055 * std.f32.pow(ch, 1.0 / 2.4) - 0.055 }
@@ -486,14 +536,22 @@ priv fn Inkwell.fill(look: Look) -> Inkwell {
     let m: [u32; 256] = [0u32; 256]
     let h: [u32; 256] = [0u32; 256]
     let e: [u32; 257] = [0u32; 257]
-    for i in 0..257u64 { e[i] = blend(bg, ink, i.to_f32() / 256.0) }
+    // Black on deep skin is told apart by a fine sheen along its edge, so there the steps reach
+    // further out from it.
+    let gain: f32 = if pal.sheen > 0.0 { 128.0 } else { 512.0 }
+    let sheen = pack(ui.Color.mix_srgb(pal.bg, rgb(0xFFFFFF), 0.55))
+    for i in 0..257u64 {
+        let d = (128.0 - i.to_f32()) / gain
+        let lit = blend(bg, sheen, pal.sheen * ui.clamp01(1.0 - std.f32.abs(d - 0.30) / 0.62))
+        e[i] = blend(lit, ink, ui.clamp01(0.5 - 2.0 * d))
+    }
     for i in 0..256u64 {
         let f = ui.clamp01(mirror(i.to_f32() / 127.5 - 1.0)) * 15.999
         let a = f.to_u64()
         m[i] = blend(steps[a], steps[a + 1], f - a.to_f32())
         if look.front >= 0.0 { h[i] = pack(glow(i.to_f32() / 255.0)) }
     }
-    Inkwell { bg, ink, hot: pack(pal.hot), rim: if pal.light { ink } else { steps[13] }, char: 4278650900u32, edge: e, metal: m, heat: h }
+    Inkwell { gain, bg, ink, hot: pack(pal.hot), rim: if pal.light { ink } else { steps[13] }, char: 4278650900u32, edge: e, metal: m, heat: h }
 }
 
 /// `f` of the way from pixel `a` to pixel `b`, two channels at a time.
@@ -665,8 +723,19 @@ priv fn Tile.shade(mut t: Tile, v: View, look: Look, ink: Inkwell, times: [f32],
     t.px = move page
 }
 
+/// Inks the tile into the photo under it, as pigment does: by letting less light back.
+priv fn Tile.soak(mut t: Tile, under: [u8], across: u64) {
+    let n = std.f32.sqrt((t.px.len() / 4).to_f32()).to_u64() * 4
+    for y in 0..n / 4 {
+        let at = (t.y * n / 4 + y) * across + t.x * n
+        let from: [u8] = under[at..at + n]
+        let to: [u8] = t.px.items.slice_mut(y * n, y * n + n)
+        for i in 0..n { to[i] = (to[i].to_u32() * from[i].to_u32() / 255u32).to_u8() }
+    }
+}
+
 @inline
-priv fn put(mut out: [u8], at: u64, c: u32) {
+pub fn put(mut out: [u8], at: u64, c: u32) {
     out[at] = (c & 255u32).to_u8()
     out[at + 1] = ((c >> 8) & 255u32).to_u8()
     out[at + 2] = ((c >> 16) & 255u32).to_u8()
@@ -712,7 +781,7 @@ priv fn Tile.brim(t: Tile, mut out: [u8], at: u64, wide: u64, bi: u64, bj: u64, 
     let none = std.simd.f32x4.splat(0.0)
     let c = Comb.at((bi * 4 + PAD).to_f32())
     let half = std.simd.f32x4.splat(128.5)
-    let gain = std.simd.f32x4.splat(-512.0)
+    let gain = std.simd.f32x4.splat(0.0 - ink.gain)
     for py in 0..8u64 {
         let y = py.to_f32() * 0.5 + 0.25
         let j = y.to_u64()

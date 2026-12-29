@@ -21,7 +21,7 @@ priv fn hurry() needs { Pace, std.tasks.Tasks } {
 }
 
 /// What the command line asked for.
-struct Opts { cfg: Cfg, line: Line = .Solid, skin: Skin = .Skin, word: str = "", at: str = "", draw: u64 = 0, after: f32 = 0.0, trace: bool = false, svg: str = "", tab: Tab = .Design, tall: f32 = 150.0, mend: bool = false, size: f32 = 1.0 }
+struct Opts { cfg: Cfg, line: Line = .Solid, skin: Skin = .Skin, word: str = "", at: str = "", draw: u64 = 0, after: f32 = 0.0, trace: bool = false, svg: str = "", tab: Tab = .Design, tall: f32 = 150.0, mend: bool = false, size: f32 = 1.0, photo: str = "", along: bool = false, tone: u64 = 4, toned: bool = false, flip: bool = false, thorns: bool = false }
 
 priv fn unit_of(text: str) -> f32 { ui.clamp01((std.num.parse_f64(text) ?? 0.5).to_f32()) }
 
@@ -50,6 +50,11 @@ priv fn read_opts(args: Vec<str>) -> Opts {
             "--tab" => o.tab = match x { "style" => .Style, "tattoo" => .Tattoo, _ => .Design }
             "--tall" => o.tall = (std.num.parse_f64(x) ?? 150.0).to_f32()
             "--size" => o.size = (std.num.parse_f64(x) ?? 100.0).to_f32() * 0.01
+            "--photo" => o.photo = x.clone()
+            "--along" => o.along = x == "on"
+            "--tone" => { o.toned = true; o.tone = std.num.clamp<u64>(std.num.parse_u64(x) ?? 5, 1, TONES) - 1 }
+            "--flip" => o.flip = x == "on"
+            "--own" => o.thorns = x == "on"
             "--mend" => o.mend = x == "on"
             "--after" => o.after = (std.num.parse_f64(x) ?? 0.0).to_f32()
             "--at" => o.at = x.clone()
@@ -65,6 +70,7 @@ priv fn opened(o: Opts) -> State {
     let s = State.open(o.cfg)
     s.line = o.line
     s.skin = o.skin
+    s.tone = o.tone
     s.size = o.size
     let glyphs = strike(o.word)
     if !glyphs.is_empty() && (o.at.is_empty() || o.at == "grown") {
@@ -84,6 +90,11 @@ priv fn opened(o: Opts) -> State {
         }
         let ui_off = on(mut s, .PenUp, ui.Cmds.new<Msg>())
         let _ = ui_off.len()
+    }
+    if o.thorns {
+        // Three drawn thorns, to look at what they grow into.
+        s.own = [read_thorn([P { x: 0.0, y: 0.0 }, P { x: 0.05, y: -0.4 }, P { x: 0.35, y: -0.6 }, P { x: 0.55, y: -0.3 }]), read_thorn([P { x: 0.0, y: 0.0 }, P { x: 0.12, y: -0.3 }, P { x: -0.10, y: -0.6 }, P { x: 0.10, y: -1.0 }]), Thorn {}]
+        s.rebuild()
     }
     s.tab = o.tab
     s.fit.tall = o.tall
@@ -106,7 +117,7 @@ priv fn opened(o: Opts) -> State {
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, Pace } {
+    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, ui.desktop.Host.Live, Pace, Mac } {
         hurry()
         let o = read_opts(std.os.args())
         if o.at == "bench" { std.sys.Stdio.eprintln(bench_drawing(4, [o.line])); return 0u8 }
@@ -115,6 +126,12 @@ pub fn main() -> u8 {
             // Ornaments with no ground, for logos and pages.
             let d = if o.at == "wordmark" { wordmark() } else if o.at == "divider" { divider() } else { build(o.cfg, [], []) }
             return try { std.sys.write_text(o.svg, to_mark_svg(d, 0.35, hex(o.skin.palette().ink)))?; 0u8 } catch {
+                std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Could not write ${o.svg}"); 1u8 }
+            }
+        }
+        if o.at == "stencil" {
+            let how = Print { tall: o.tall, flip: o.flip }
+            return try { std.sys.write_text(o.svg, to_pdf(build(o.cfg, [], []), o.cfg.flow, how))?; 0u8 } catch {
                 std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Could not write ${o.svg}"); 1u8 }
             }
         }
@@ -134,11 +151,11 @@ pub fn main() -> u8 {
             }
             return 0u8
         }
-        if !o.svg.is_empty() {
+        if !o.svg.is_empty() && o.at != "clip" {
             let glyphs = strike(o.word)
             let cfg = if glyphs.is_empty() { o.cfg } else { word_cfg(glyphs) }
             let d = build(cfg, glyphs, [])
-            return try { std.sys.write_text(o.svg, to_svg(d, cfg.flow, o.line, o.skin))?; 0u8 } catch {
+            return try { std.sys.write_text(o.svg, to_svg(d, cfg.flow, o.line, if o.skin is .Skin { skin_palette(o.tone) } else { o.skin.palette() }))?; 0u8 } catch {
                 std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Could not write ${o.svg}"); 1u8 }
             }
         }
@@ -149,14 +166,107 @@ pub fn main() -> u8 {
         if !sh.font(ui.FACE_USER, "Luminari", 0u8) { let _ = sh.font(ui.FACE_USER, "Baskerville", 0u8) }
         let scene = ui.Scene.new<Msg>(1180.0, 850.0)
         let s = opened(o)
+        // Offscreen renders show the tool as it ships.
+        if o.at.is_empty() {
+            load_thorns(mut s)
+            // No tone is the default one: each launch opens on any of the ten.
+            s.dice = Rng.new(std.perf.now_ns())
+            if o.skin is .Skin && !o.toned { s.deal(); s.repaint = true }
+        }
+        if !o.photo.is_empty() { if (move read_photo(o.photo)) is .Some(p) {
+            s.set_photo(move p, ui.Size { w: 1180.0 - PANEL_W, h: 850.0 - BAR_H })
+            s.hand = .Draw
+            s.note_left = 0.0
+            let (lo, hi) = s.art.frame()
+            if o.along { s.lay = Lay.new([P { x: 0.05, y: -0.85 }, P { x: -0.10, y: -0.35 }, P { x: 0.05, y: 0.25 }, P { x: 0.32, y: 0.75 }], lo, hi, 0.6) }
+        } }
+        if o.at == "clip" {
+            start_clip(mut s, o.svg)
+            while s.reel is .Some(_) { let _ = s.roll(1000000000) }
+            std.sys.Stdio.eprintln(s.note)
+            return 0u8
+        }
         run(mut sh, mut scene, mut s, o)
         0u8
     }
 }
 
+/// Where drawn thorns are kept between launches, if there is a home for them.
+priv fn thorns_path() -> Option<str> needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() { .None } else { .Some("$home/Library/Application Support/Sigil") }
+}
+
+priv fn load_thorns(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    if thorns_path() is .Some(dir) {
+        // No file only means none have been drawn yet.
+        let text = try { std.sys.Fs.read_text("$dir/thorns.txt")? } catch { _ => "" }
+        if !text.is_empty() { s.own = thorns_from(text); s.regrow() }
+    }
+}
+
+/// Asks where to save, starting from `name`.
+priv fn ask_path(mut s: State, name: str, ext: str) -> Option<str> needs { ui.desktop.Host } {
+    try { ui.desktop.save_file(ui.desktop.SaveFileOptions { default_name: .Some("$name.$ext"), allowed_extensions: [ext.clone()] })? } catch { _ => { s.say("The save window could not open"); .None } }
+}
+
+/// Does what a button asked of the world outside the window.
+priv fn errand(mut s: State, stage: ui.Size) needs { ui.desktop.Host, Mac, std.sys.Env, std.sys.Fs } {
+    let what = s.ask
+    s.ask = .Nothing
+    let name = s.file_name()
+    match what {
+        .Nothing => {}
+        .Svg => if ask_path(mut s, name, "svg") is .Some(p) { s.save_svg(p); reveal(p) }
+        .Stencil => if ask_path(mut s, "$name-stencil", "pdf") is .Some(p) { s.save_stencil(p); reveal(p) }
+        .Picture => if ask_path(mut s, name, "png") is .Some(p) {
+            let (px, w, h) = s.board.page()
+            if Mac.png_save(std.bytes.of_str(p).view_of(), px.view_of(), w.to_u32(), h.to_u32()) == 0i32 { s.say("Saved $p"); reveal(p) } else { s.say("Could not write to $p") }
+        }
+        .Clip => if s.reel is .None { if ask_path(mut s, name, "mp4") is .Some(p) { start_clip(mut s, p) } }
+        .Photo => {
+            let picked = try { ui.desktop.open_files(ui.desktop.OpenFileOptions { prompt: .Some("Use photo"), allowed_extensions: ["jpg", "jpeg", "png", "heic", "heif", "tiff", "webp"] })? } catch { _ => { s.say("The photo window could not open"); .None } }
+            if picked is .Some(all) { if !all.is_empty() {
+                if (move read_photo(all[0])) is .Some(p) { s.set_photo(move p, stage) } else { s.say("Could not read that photo") }
+            } }
+        }
+        .Thorns => if thorns_path() is .Some(dir) {
+            try {
+                std.sys.Fs.make_dir_all(dir)?
+                std.sys.write_text("$dir/thorns.txt", thorns_text(s.own))?
+            } catch { std.sys.IoError { .. } => s.say("Your thorns could not be kept for next time") }
+        }
+    }
+}
+
+/// Shows a saved file in Finder. The file is safe whether or not this works.
+priv fn reveal(path: str) needs { ui.desktop.Host } { try { ui.desktop.reveal_file(path)? } catch { _ => {} } }
+
+priv fn start_clip(mut s: State, path: str) needs { Mac } {
+    if Mac.clip_begin(std.bytes.of_str(path).view_of(), CLIP_W, CLIP_H, CLIP_FPS) != 0i32 { s.say("Could not write to $path"); return }
+    s.film(path)
+}
+
+/// Films for a few milliseconds, then lets the window breathe. Returns the clip's path once done.
+priv fn State.roll(mut s: State, for_ns: u64) -> Option<str> needs { Mac, std.tasks.Tasks } {
+    let until = std.perf.now_ns() + for_ns
+    let .Some(r) = move std.mem.replace(mut s.reel, .None) else { return .None }
+    let bg = s.palette().bg
+    let ok = true
+    while r.at < r.total && std.perf.now_ns() < until {
+        r.step(s.photo, bg, s.rite.fire)
+        let (px, _, _) = r.board.page()
+        if Mac.clip_frame(px.view_of()) != 0i32 { ok = false; break }
+    }
+    if ok && r.at < r.total { s.reel = .Some(move r); return .None }
+    if Mac.clip_end() != 0i32 { ok = false }
+    s.say(if ok { "Saved ${r.path}" } else { "The clip could not be saved" })
+    if ok { .Some(r.path.clone()) } else { .None }
+}
+
 /// The frame loop. Events are taken in as they come but only change what is asked for; the art is
 /// worked on, sent and shown at most once per screen refresh, and not at all when nothing moves.
-priv fn run(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State, o: Opts) needs { ui.WindowHost, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } {
+priv fn run(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State, o: Opts) needs { ui.WindowHost, ui.desktop.Host, Mac, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let text = ui.OutlineText {}
     let last = std.perf.now_ns()
@@ -203,6 +313,7 @@ priv fn run(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State, o: Opts) 
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 32u64)
             sh.poll_inputs_with(wait, mut into, mut scene, mut s, text, draw, on)
         }
-        if s.saving { s.saving = false; s.save() }
+        if s.reel is .Some(_) { if s.roll(12000000) is .Some(p) { reveal(p) } }
+        if !(s.ask is .Nothing) { errand(mut s, ui.Size { w: std.f32.max(scene.draft.vp().w - PANEL_W, 200.0), h: std.f32.max(scene.draft.vp().h - BAR_H, 200.0) }) }
     }
 }

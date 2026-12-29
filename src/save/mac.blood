@@ -1,0 +1,11 @@
+/// The things macOS does for us; see `src/mac/sigil_mac.m`.
+namespace sigil
+
+pub extern service Mac {
+    fn photo_open(path: [u8], most: u32, mut w: u32, mut h: u32) -> i32 = "sigil_photo_open"
+    fn photo_take(mut out: [u8]) -> i32 = "sigil_photo_take"
+    fn png_save(path: [u8], px: [u8], w: u32, h: u32) -> i32 = "sigil_png_save"
+    fn clip_begin(path: [u8], w: u32, h: u32, fps: u32) -> i32 = "sigil_clip_begin"
+    fn clip_frame(px: [u8]) -> i32 = "sigil_clip_frame"
+    fn clip_end() -> i32 = "sigil_clip_end"
+}

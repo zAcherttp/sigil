@@ -184,7 +184,7 @@ test "case and spacing do not change an intention" {
 }
 
 test "svg is one closed path in the chosen ink" {
-    let s = to_svg(build(Cfg { form: .Mask, sym: 11 }, [], []), 0.5, .Solid, .Paper)
+    let s = to_svg(build(Cfg { form: .Mask, sym: 11 }, [], []), 0.5, .Solid, Skin.Paper.palette())
     assert s.starts_with("<svg ") && s.ends_with("</svg>\n")
     assert s.split("<path").len() == 2
     assert s.contains("Z\"/>") && s.contains("#0e0e11") && !s.contains("nan")
@@ -254,9 +254,9 @@ test "erase rubs out the mark under the hand, or under its reflection" {
 test "picking a form and saving writes an svg" {
     provide { std.sys.MemFs } {
         let r = Rig.open()
-        r.s.save()
+        r.s.save_svg("a.svg")
         assert r.s.note.starts_with("Saved ")
-        assert std.sys.Fs.read_text(std.path.join("exports", r.s.file_name()))?.starts_with("<svg ")
+        assert std.sys.Fs.read_text("a.svg")?.starts_with("<svg ")
         r.send(.Activate { id: ui.key("root").child("panel").child("forms").index(1).child("Halo") })
         assert r.s.cfg.form is .Halo && r.s.cfg.sym == 60
     }

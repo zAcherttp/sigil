@@ -54,7 +54,7 @@ pub fn Rng.chance(mut r: Rng, p: f32) -> bool { r.unit() < p }
 
 /// How a blade's width runs from root to tip.
 @derive(Copy, Eq)
-pub enum Prof { Moon, Horn, Hook, Rope, Limb }
+pub enum Prof { Moon, Horn, Hook, Rope, Limb, Feather }
 
 pub fn Prof.at(p: Prof, u: f32) -> f32 {
     let k = ui.clamp01(1.0 - u)
@@ -69,6 +69,8 @@ pub fn Prof.at(p: Prof, u: f32) -> f32 {
         .Rope => 0.45 + 0.55 * std.f32.sin(std.f32.PI * ui.clamp01(u))
         // One link of a drawn spine: `Blade.radius` runs it from `w` to `w1`.
         .Limb => 1.0
+        // Thin at the quill, broad past the middle, round at the end.
+        .Feather => (0.20 + 0.80 * ramp(u, 0.12, 0.66)) * std.f32.pow(k, 0.34)
     }
 }
 
@@ -94,7 +96,7 @@ pub struct Work {
 }
 
 @derive(Copy, Eq)
-pub enum Form { Link, Spine, Mask, Heart, Tendril, Halo, Blank }
+pub enum Form { Link, Spine, Mask, Heart, Tendril, Halo, Wing, Blank }
 
 /// Everything that decides a sigil's shape. `seed` picks the structure, `detail` the ornament.
 @derive(Copy, Eq)
@@ -120,13 +122,15 @@ pub struct Gen {
     d: Rng
     /// Below 1 for a small pen: how far the thinnest blades may shrink with it.
     fine: f32 = 1.0
+    /// Thorns drawn by hand, grown in place of the tool's own.
+    own: Vec<Thorn> = []
 }
 
 pub fn Gen.new(cfg: Cfg) -> Gen {
     Gen { w: Work {}, cfg, r: Rng.new(cfg.seed), d: Rng.new(scramble(cfg.detail) ^ cfg.seed) }
 }
 
-priv fn Gen.close_blade(mut g: Gen, at: u64, w: f32, prof: Prof, t0: f32, t1: f32) -> u64 {
+pub fn Gen.close_blade(mut g: Gen, at: u64, w: f32, prof: Prof, t0: f32, t1: f32) -> u64 {
     // Never so thin that nothing can hold on to it.
     let heavy = std.f32.max(w * (0.30 + 0.75 * g.cfg.weight), 0.0056 * g.fine)
     g.w.blades.push(Blade { at, n: g.w.pts.len() - at, w: heavy, prof, t0, t1, solo: false })
@@ -240,6 +244,7 @@ pub fn Gen.cell(mut g: Gen, c: P, rx: f32, ry: f32, turn: f32, w: f32, t: f32) {
 
 /// Leaves the parent along its own line, then peels away to a needle. `side` is 1 or -1.
 pub fn Gen.thorn(mut g: Gen, from: P, head: f32, side: f32, len: f32, w: f32, t: f32) -> u64 {
+    if g.mine(from, head, side, len, w, .Horn, t) is .Some(b) { return b }
     let bend = g.d.range(0.45, 1.05)
     let tip = if g.d.chance(0.3) { -1.6 } else { 2.2 }
     g.sweep(Sweep {
@@ -250,6 +255,7 @@ pub fn Gen.thorn(mut g: Gen, from: P, head: f32, side: f32, len: f32, w: f32, t:
 
 /// A flame-shaped C that turns back toward its parent.
 pub fn Gen.hook(mut g: Gen, from: P, head: f32, side: f32, size: f32, w: f32, t: f32) -> u64 {
+    if g.mine(from, head, side, size * 1.5, w, .Horn, t) is .Some(b) { return b }
     let turn = 3.2 + 2.6 * g.cfg.curl + g.d.jit(0.5)
     g.sweep(Sweep {
         from, head: head + side * 0.55, len: size * 1.9

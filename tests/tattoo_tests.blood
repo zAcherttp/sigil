@@ -1,0 +1,108 @@
+/// Everything between a finished design and a body: placing, printing, filming.
+namespace sigil
+
+test "the hand finds the art where it is laid" {
+    let line: Vec<P> = [P { x: 0.3, y: -0.8 }, P { x: 0.0, y: -0.3 }, P { x: -0.1, y: 0.2 }, P { x: 0.2, y: 0.7 }]
+    for round in [0.0f32, 0.6f32] {
+        let l = Lay.new(line, P { x: -0.5, y: -1.0 }, P { x: 0.5, y: 1.0 }, round)
+        for y in [-0.9f32, -0.3f32, 0.4f32, 0.9f32] { for x in [-0.3f32, 0.0f32, 0.25f32] {
+            let p = P { x, y }
+            assert P.dist(l.lift(l.place(p)), p) < 0.02
+        } }
+    }
+    let flat = Lay {}
+    assert !flat.on() && flat.place(P { x: 0.4, y: -0.2 }) == P { x: 0.4, y: -0.2 }
+}
+
+test "laid art keeps every blade and lies along the line" {
+    let d = build(Cfg { form: .Link, seed: 7, detail: 7 }, [], [])
+    let (lo, hi) = d.frame()
+    let l = Lay.new([P { x: 0.5, y: -0.5 }, P { x: 0.5, y: 0.0 }, P { x: 0.5, y: 0.5 }], lo, hi, 0.0)
+    let e = d.laid(l)
+    assert e.bounds.len() == d.bounds.len()
+    let (a, b) = e.frame()
+    assert std.f32.abs(a.y + 0.5) < 0.03 && std.f32.abs(b.y - 0.5) < 0.03
+    assert std.f32.abs((a.x + b.x) * 0.5 - 0.5) < 0.1
+}
+
+test "a stencil takes as few pages as it can" {
+    assert cut_pages(100.0, 150.0, .A4) == Cut { w: 210.0, h: 297.0, across: 1, down: 1 }
+    // Too wide upright, but it fits a page on its side.
+    assert cut_pages(250.0, 150.0, .A4) == Cut { w: 297.0, h: 210.0, across: 1, down: 1 }
+    let big = cut_pages(150.0, 400.0, .Letter)
+    assert big.across * big.down == 2
+}
+
+test "every page of a stencil is in the file, and its index points at its objects" {
+    let d = build(Cfg { form: .Link, seed: 7, detail: 7 }, [], [])
+    let pdf = to_pdf(d, 0.5, Print { tall: 400.0, flip: true })
+    assert pdf.starts_with("%PDF-1.4") && pdf.ends_with("%%EOF\n")
+    assert pdf.contains("/Count 2 ") && pdf.contains("40 cm tall, flipped") && !pdf.contains("nan")
+    let tail = pdf.split("startxref\n")
+    let at = std.num.parse_u64(tail[1].split("\n")[0])?
+    assert pdf[at..at + 4] == "xref"
+    let first = std.num.parse_u64(pdf[at + 29..at + 39])?
+    assert pdf[first..first + 7] == "1 0 obj"
+}
+
+test "a drawn thorn grows in place of the built-in ones and survives being kept" {
+    let own: Vec<Thorn> = [read_thorn([P { x: 0.2, y: 0.9 }, P { x: 0.3, y: 0.6 }, P { x: 0.6, y: 0.4 }]), Thorn {}, Thorn {}]
+    assert own[0].pts[0] == P { x: 0.0, y: 0.0 } && own[0].pts.len() == 25
+    assert read_thorn([P { x: 0.2, y: 0.9 }, P { x: 0.21, y: 0.9 }]).pts.is_empty()
+    let cfg = Cfg { form: .Link, seed: 7, detail: 7 }
+    let d = build_with(cfg, [], [], own)
+    assert !(d.work.blades.len() == build(cfg, [], []).work.blades.len() && d.work.pts[d.work.pts.len() - 1] == build(cfg, [], []).work.pts[build(cfg, [], []).work.pts.len() - 1])
+    assert fuse(d, 0.5, 200.0).parts == 1
+    let back = thorns_from(thorns_text(own))
+    assert back.len() == PADS && back[0].pts.len() == 25 && back[1].pts.is_empty()
+    for i in 0..25u64 { assert P.dist(back[0].pts[i], own[0].pts[i]) < 0.01 }
+    assert thorns_from("nonsense 1,2,3 x,y\n9,99").len() == PADS
+}
+
+test "the random button deals every skin tone equally" {
+    let s = State.open(Cfg { seed: 7 })
+    let seen: [u64; 10] = [0; 10]
+    let last: u64 = 99
+    for _ in 0..200u64 {
+        s.deal()
+        assert s.tone != last
+        last = s.tone
+        seen[s.tone] += 1
+    }
+    for n in seen { assert n == 20 }
+}
+
+test "a clip ends on the finished piece" {
+    provide { std.tasks.PoolTasks } {
+        let cfg = Cfg { form: .Link, seed: 7, detail: 7 }
+        let mark = Mark { tool: .Spine, grower: .Horns, size: 0.8, pts: [P { x: 0.2, y: -0.6 }, P { x: 0.5, y: 0.0 }, P { x: 0.3, y: 0.6 }] }
+        let whole = build(cfg, [], [mark.duplicate()])
+        let r = Reel.new("x.mp4", cfg, build(cfg, [], []), [mark.duplicate()], whole, Lay {}, .Solid, Skin.Paper.palette())
+        let fire = Fire {}
+        r.at = 1
+        r.step(Photo {}, rgb(0xFFFFFF), fire)
+        let early = r.now.bounds.len()
+        r.at = r.total - 1
+        r.step(Photo {}, rgb(0xFFFFFF), fire)
+        assert early < whole.bounds.len() && r.now.bounds.len() == whole.bounds.len()
+        let (px, w, h) = r.board.page()
+        assert w == CLIP_W.to_u64() && h == CLIP_H.to_u64() && px.len() == w * h * 4
+    }
+}
+
+test "a photo shows through where there is no ink" {
+    provide { std.tasks.PoolTasks } {
+        let p = Photo { px: Vec.filled<u8>(64 * 64 * 4, 200u8), w: 64, h: 64 }
+        let b = Board {}
+        p.fill_stage(256.0, 256.0, 100.0)
+        b.aim(View { x: 128.0, y: 128.0, k: 100.0, w: 256.0, h: 256.0, z: 2 })
+        assert b.cover(p, rgb(0xFFFFFF)) && !b.cover(p, rgb(0xFFFFFF))
+        let d = build(Cfg { form: .Link, seed: 7, detail: 7 }, [], [])
+        b.update(d, 0.5, d.bounds.len(), Look { line: .Solid, pal: Skin.Paper.palette().on_photo(.Skin) }, .All, Fire {})
+        let (px, w, _) = b.page()
+        assert px[(200 * w + 40) * 4] == 200u8
+        let dark: u64 = 0
+        for i in 0..px.len() / 4 { if px[i * 4] < 60u8 { dark += 1 } }
+        assert dark > 1000
+    }
+}

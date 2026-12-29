@@ -1,0 +1,84 @@
+/// Your own photo behind the art. It never leaves this Mac: it is read, shown, and forgotten when the
+/// window closes.
+namespace sigil
+
+pub struct Photo {
+    px: Vec<u8> = []
+    w: u64 = 0
+    h: u64 = 0
+    /// Its centre in stage units, its size (1 covers the stage) and its turn in degrees.
+    at: P = P { x: 0.0, y: 0.0 }
+    zoom: f32 = 1.0
+    /// Stage units per photo pixel at zoom 1.
+    base: f32 = 0.001
+    turn: f32 = 0.0
+}
+
+pub fn Photo.here(p: Photo) -> bool { !p.px.is_empty() }
+
+/// Reads the photo at `path`.
+pub fn read_photo(path: str) -> Option<Photo> needs { Mac } {
+    let w: u32 = 0u32
+    let h: u32 = 0u32
+    if Mac.photo_open(std.bytes.of_str(path).view_of(), 2600u32, mut w, mut h) != 0i32 { return .None }
+    let n = w.to_u64() * h.to_u64() * 4
+    if n == 0 { return .None }
+    let raw = Vec.filled<u8>(n, 0u8)
+    {
+        let to: [u8] = raw.items.slice_mut(0, n)
+        if Mac.photo_take(mut to) != 0i32 { return .None }
+    }
+    .Some(Photo { px: move raw, w: w.to_u64(), h: h.to_u64() })
+}
+
+/// Sizes the photo so that it covers a stage of `w` by `h` points at `k` points per unit.
+pub fn Photo.fill_stage(mut p: Photo, w: f32, h: f32, k: f32) {
+    p.base = std.f32.max(w / p.w.to_f32(), h / p.h.to_f32()) / k
+    p.zoom = 1.0
+    p.at = P { x: 0.0, y: 0.0 }
+    p.turn = 0.0
+}
+
+/// Paints the photo over a page `wide` pixels across, as seen by `v`; `bg` shows past its edges.
+pub fn Photo.spread(p: Photo, v: View, bg: ui.Color, wide: u64, mut page: Vec<u8>) needs { std.tasks.Tasks } {
+    let z = v.z.to_f32()
+    let (s, c) = std.f32.sin_cos(0.0 - p.turn * std.f32.PI / 180.0)
+    let ground = pack(bg)
+    let cx = v.w * 0.5 + p.at.x * v.k
+    let cy = v.h * 0.5 + p.at.y * v.k
+    let inv = 1.0 / std.f32.max(p.base * p.zoom * v.k, 0.0001)
+    let src: [u8] = p.px.view_of()
+    let pw = p.w
+    let ph = p.h
+    let rows: u64 = 16
+    std.tasks.par_for_chunks_mut<u8>(mut page.items.view_of_mut(), wide * 4 * rows) { at, mut part =>
+        for j in 0..part.len() / (wide * 4) {
+            let y = ((at * rows + j).to_f32() + 0.5) / z - cy
+            for i in 0..wide {
+                let x = (i.to_f32() + 0.5) / z - cx
+                let u = (x * c - y * s) * inv + pw.to_f32() * 0.5 - 0.5
+                let w = (x * s + y * c) * inv + ph.to_f32() * 0.5 - 0.5
+                let o = (j * wide + i) * 4
+                if !(u >= 0.0 && w >= 0.0 && u < (pw - 1).to_f32() && w < (ph - 1).to_f32()) { put(mut part, o, ground); continue }
+                let a = u.to_u64()
+                let b = w.to_u64()
+                let fx = u - a.to_f32()
+                let fy = w - b.to_f32()
+                let q = (b * pw + a) * 4
+                for k in 0..3u64 {
+                    let top = lerp(src[q + k].to_f32(), src[q + 4 + k].to_f32(), fx)
+                    let low = lerp(src[q + pw * 4 + k].to_f32(), src[q + pw * 4 + 4 + k].to_f32(), fx)
+                    part[o + k] = lerp(top, low, fy).to_u8()
+                }
+                part[o + 3] = 255u8
+            }
+        }
+    }
+}
+
+/// Inks for painting over a photo: the page is white because it is multiplied into the skin, and
+/// black is a little short of black, as it is once healed.
+pub fn Palette.on_photo(p: Palette, s: Skin) -> Palette {
+    let ink = match s { .Stencil => rgb(0x5136A8), .Blood => rgb(0xA8202C), _ => rgb(0x1F1C1E) }
+    Palette { bg: rgb(0xFFFFFF), ink, light: true, sheen: 0.0, ..p }
+}

@@ -1,0 +1,80 @@
+/// Thorns of your own: shapes drawn root to tip on a small pad, which then grow wherever the tool
+/// would have grown one of its own.
+namespace sigil
+
+pub const PADS: u64 = 3
+
+/// A drawn thorn: its root is at the origin and it grows toward (0, -1), about one unit long.
+pub struct Thorn { pts: Vec<P> = [] }
+
+pub fn copy_thorns(own: Vec<Thorn>) -> Vec<Thorn> {
+    let out: Vec<Thorn> = []
+    for t in own { out.push(Thorn { pts: t.pts.clone() }) }
+    move out
+}
+
+/// Makes a thorn of a line drawn on a pad, or nothing if it is too short to be one.
+pub fn read_thorn(line: Vec<P>) -> Thorn {
+    if path_len(line) < 0.15 { return Thorn {} }
+    let way = Way.new(line)
+    let len = way.len()
+    let far: f32 = 0.05
+    for p in line { far = std.f32.max(far, P.dist(p, line[0])) }
+    let out = Thorn {}
+    for i in 0..25u64 {
+        let (p, _) = way.at(len * i.to_f32() / 24.0)
+        out.pts.push(P { x: (p.x - line[0].x) / far, y: (p.y - line[0].y) / far })
+    }
+    move out
+}
+
+/// Grows one of the drawn thorns out of a line heading `head`, on `side`. Returns nothing when none
+/// has been drawn.
+pub fn Gen.mine(mut g: Gen, from: P, head: f32, side: f32, len: f32, w: f32, prof: Prof, t: f32) -> Option<u64> {
+    let have: u64 = 0
+    for q in g.own { if !q.pts.is_empty() { have += 1 } }
+    if have == 0 { return .None }
+    let pick = g.d.next() % have
+    let ix: u64 = 0
+    for i in 0..g.own.len() { if !g.own[i].pts.is_empty() { if pick == 0 { ix = i; break }; pick -= 1 } }
+    // The pad's floor is the parent, so its up is square to the line, leaning a little with it.
+    let up = head + side * g.d.range(1.05, 1.45)
+    let (s, c) = std.f32.sin_cos(up)
+    let at = g.w.pts.len()
+    for q in 0..g.own[ix].pts.len() {
+        let e = g.own[ix].pts[q]
+        let out = 0.0 - e.y * len
+        let over = 0.0 - e.x * side * len
+        g.w.pts.push(P { x: from.x + c * out - s * over, y: from.y + s * out + c * over })
+    }
+    .Some(g.close_blade(at, w, prof, t, t + 0.18))
+}
+
+/// Thorns as text, one per line, to keep between launches.
+pub fn thorns_text(own: Vec<Thorn>) -> str {
+    let out = ""
+    for t in own {
+        for p in t.pts { push_num(mut out, p.x); out.push(","); push_num(mut out, p.y); out.push(" ") }
+        out.push("\n")
+    }
+    out
+}
+
+pub fn thorns_from(text: str) -> Vec<Thorn> {
+    let out: Vec<Thorn> = []
+    for row in text.split("\n") {
+        if out.len() == PADS { break }
+        let t = Thorn {}
+        for pair in row.split(" ") {
+            let xy = pair.split(",")
+            if xy.len() != 2 { continue }
+            let x = (std.num.parse_f64(xy[0]) ?? 9.0).to_f32()
+            let y = (std.num.parse_f64(xy[1]) ?? 9.0).to_f32()
+            if std.f32.abs(x) < 4.0 && std.f32.abs(y) < 4.0 && t.pts.len() < 64 { t.pts.push(P { x, y }) }
+        }
+        if t.pts.len() < 4 { t.pts = [] }
+        out.push(move t)
+    }
+    while out.len() < PADS { out.push(Thorn {}) }
+    move out
+}

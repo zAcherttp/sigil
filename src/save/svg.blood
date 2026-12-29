@@ -5,7 +5,7 @@ namespace sigil
 const SCALE: f32 = 500.0
 
 /// `x` with two decimals.
-priv fn push_num(mut out: str, x: f32) {
+pub fn push_num(mut out: str, x: f32) {
     let n = std.f32.round(x * 100.0).to_i64()
     if n < 0 { out.push("-") }
     let m = (if n < 0 { 0 - n } else { n }).to_u64()
@@ -72,8 +72,7 @@ pub fn to_mark_svg(d: Design, flow: f32, ink: str) -> str {
     out
 }
 
-pub fn to_svg(d: Design, flow: f32, line: Line, skin: Skin) -> str {
-    let pal = skin.palette()
+pub fn to_svg(d: Design, flow: f32, line: Line, pal: Palette) -> str {
     let body = fuse(d, flow, 520.0)
     let half = P { x: 1.0, y: 1.0 }
     for p in d.work.pts { half = P { x: std.f32.max(half.x, std.f32.abs(p.x)), y: std.f32.max(half.y, std.f32.abs(p.y)) } }

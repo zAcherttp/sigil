@@ -44,6 +44,7 @@ pub struct Design {
     cut_bounds: Vec<Bound> = []
     cut_nodes: Vec<Node> = []
     touch: Touch = Touch {}
+    own: Vec<Thorn> = []
 }
 
 pub fn Design.twin(d: Design) -> Design {
@@ -52,6 +53,7 @@ pub fn Design.twin(d: Design) -> Design {
         cuts: Work { pts: d.cuts.pts.clone(), blades: d.cuts.blades.clone() }
         bounds: d.bounds.clone(), nodes: d.nodes.clone(), cut_bounds: d.cut_bounds.clone(), cut_nodes: d.cut_nodes.clone()
         touch: Touch { cells: d.touch.cells.clone(), spots: d.touch.spots.clone() }
+        own: copy_thorns(d.own)
     }
 }
 
@@ -264,7 +266,7 @@ pub fn Design.add(mut d: Design, cfg: Cfg, m: Mark, ix: u64, live: bool) {
     let from = d.work.blades.len()
     match m.tool {
         .Spine | .Blade | .Eye => {
-            let w = sprout(cfg, m, ix)
+            let w = sprout(cfg, m, ix, d.own)
             d.tie(mut w, cfg.sym)
             d.work.absorb(w.repeated(cfg.sym))
         }
@@ -294,9 +296,9 @@ pub fn Design.add(mut d: Design, cfg: Cfg, m: Mark, ix: u64, live: bool) {
 
 /// A smooth path that can be walked by distance. Points are laid down as the hand moves and never
 /// shift again once the hand is past them.
-struct Way { pts: Vec<P>, run: Vec<f32> }
+pub struct Way { pts: Vec<P>, run: Vec<f32> }
 
-priv fn Way.new(line: Vec<P>) -> Way {
+pub fn Way.new(line: Vec<P>) -> Way {
     let ctl = thinned(line, 0.05)
     let w = Way { pts: [], run: [] }
     let n = ctl.len()
@@ -318,16 +320,16 @@ priv fn Way.new(line: Vec<P>) -> Way {
     move w
 }
 
-priv fn Way.push(mut w: Way, p: P) {
+pub fn Way.push(mut w: Way, p: P) {
     let n = w.pts.len()
     w.run.push(if n == 0 { 0.0 } else { w.run[n - 1] + P.dist(w.pts[n - 1], p) })
     w.pts.push(p)
 }
 
-priv fn Way.len(w: Way) -> f32 { if w.run.is_empty() { 0.0 } else { w.run[w.run.len() - 1] } }
+pub fn Way.len(w: Way) -> f32 { if w.run.is_empty() { 0.0 } else { w.run[w.run.len() - 1] } }
 
 /// The point `s` along the path and its heading there.
-priv fn Way.at(w: Way, s: f32) -> (P, f32) {
+pub fn Way.at(w: Way, s: f32) -> (P, f32) {
     let n = w.pts.len()
     if n < 2 { return (if n == 1 { w.pts[0] } else { P { x: 0.0, y: 0.0 } }, 0.0) }
     let lo: u64 = 0
@@ -346,7 +348,7 @@ priv fn limb(s: f32, len: f32, taper: f32, least: f32) -> f32 {
 
 /// Lays the path down as one line of links, `body` wide and tapering over `taper` at both ends to
 /// `least` of that. Only the links near the tip change when the path grows.
-priv fn Way.lay(w: Way, mut g: Gen, body: f32, taper: f32, least: f32, group: u64) {
+pub fn Way.lay(w: Way, mut g: Gen, body: f32, taper: f32, least: f32, group: u64) {
     let len = w.len()
     let link: f32 = 0.05
     let j: u64 = 0
@@ -388,12 +390,13 @@ priv fn Work.pull(mut w: Work, from: P, to: P, reach: f32, sym: u64) {
 
 /// Grows one spine, blade or eye. Every step along a spine has its own random stream, so what has
 /// grown stays put while the line gets longer.
-priv fn sprout(cfg: Cfg, m: Mark, ix: u64) -> Work {
+priv fn sprout(cfg: Cfg, m: Mark, ix: u64, own: Vec<Thorn>) -> Work {
     let seed = scramble(ix + 77) ^ cfg.detail
     let g = Gen.new(Cfg { seed, ..cfg })
     let k = m.size
     let fine = std.f32.min(k, 1.0)
     g.fine = fine
+    g.own = copy_thorns(own)
     if m.tool is .Eye {
         let c = m.pts[0]
         let e = m.pts[m.pts.len() - 1]
@@ -441,10 +444,12 @@ priv fn sprout(cfg: Cfg, m: Mark, ix: u64) -> Work {
                 g.dress(b, 0.08, 0.5, (cfg.growth * 2.4).to_u64(), if turn > 0.0 { .Left } else { .Right }, 0.17 * k)
             }
             .Horns => {
-                let b = g.sweep(Sweep {
-                    from: p, head: h + zig * g.r.range(0.35, 0.75), len: g.r.range(0.32, 0.68) * k * full * (0.6 + 0.8 * cfg.thorns)
+                let long = g.r.range(0.32, 0.68) * k * full * (0.6 + 0.8 * cfg.thorns)
+                let drawn = g.mine(p, h, zig, long, 0.038 * k * full, .Horn, t)
+                let b = if drawn is .Some(q) { q } else { g.sweep(Sweep {
+                    from: p, head: h + zig * g.r.range(0.35, 0.75), len: long
                     k0: zig * g.r.range(-0.4, 0.5), k1: zig * g.r.range(-3.4, 2.6), w: 0.038 * k * full, t0: t, t1: t + 0.3
-                })
+                }) }
                 g.dress(b, 0.10, 0.66, 1 + (cfg.growth * 2.6).to_u64(), .Both, 0.20 * k * full)
             }
             .Flames => {

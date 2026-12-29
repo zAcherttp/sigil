@@ -1,0 +1,149 @@
+/// A stencil to print: the outline at its true size on the body, cut across as many pages as it
+/// needs, as a PDF.
+namespace sigil
+
+@derive(Copy, Eq)
+pub enum Paper { A4, Letter }
+
+/// How a stencil is printed. `flip` mirrors it, for transfer paper that lies face down.
+@derive(Copy, Eq)
+pub struct Print { tall: f32 = 150.0, paper: Paper = .A4, flip: bool = false, filled: bool = false }
+
+/// Blank edge of every page, and how much neighbouring pages share, in millimetres.
+const EDGE: f32 = 12.0
+const LAP: f32 = 8.0
+const PT: f32 = 2.8346457
+
+/// How the pages are cut: their size, and how many across and down.
+@derive(Copy, Eq)
+pub struct Cut { w: f32, h: f32, across: u64, down: u64 }
+
+priv fn sheets(size: f32, page: f32) -> u64 {
+    let room = page - 2.0 * EDGE
+    if size <= room { 1 } else { std.f32.ceil((size - LAP) / (room - LAP)).to_u64() }
+}
+
+/// Upright or on its side, whichever takes fewer pages.
+pub fn cut_pages(wide: f32, tall: f32, paper: Paper) -> Cut {
+    let (a, b): (f32, f32) = match paper { .A4 => (210.0, 297.0), .Letter => (215.9, 279.4) }
+    let up = Cut { w: a, h: b, across: sheets(wide, a), down: sheets(tall, b) }
+    let side = Cut { w: b, h: a, across: sheets(wide, b), down: sheets(tall, a) }
+    if side.across * side.down < up.across * up.down { side } else { up }
+}
+
+/// Width and height of the art in millimetres when it stands `tall`.
+pub fn Design.true_size(d: Design, tall: f32) -> (f32, f32) {
+    let (lo, hi) = d.frame()
+    ((hi.x - lo.x) * d.scale(tall), tall)
+}
+
+priv fn num(mut out: str, x: f32) { push_num(mut out, x); out.push(" ") }
+
+priv fn line(mut out: str, x0: f32, y0: f32, x1: f32, y1: f32) {
+    num(mut out, x0 * PT)
+    num(mut out, y0 * PT)
+    out.push("m ")
+    num(mut out, x1 * PT)
+    num(mut out, y1 * PT)
+    out.push("l S\n")
+}
+
+priv fn put_object(mut out: str, mut at: Vec<u64>, body: str) {
+    at.push(out.len())
+    out.push("${at.len()} 0 obj\n")
+    out.push(body)
+    out.push("\nendobj\n")
+}
+
+/// The stencil as a PDF.
+pub fn to_pdf(d: Design, flow: f32, how: Print) -> str {
+    let body = fuse(d, flow, 620.0)
+    let lo = P { x: 9.0, y: 9.0 }
+    let hi = P { x: -9.0, y: -9.0 }
+    for e in body.edges {
+        lo = P { x: std.f32.min(lo.x, e.b.x), y: std.f32.min(lo.y, e.b.y) }
+        hi = P { x: std.f32.max(hi.x, e.b.x), y: std.f32.max(hi.y, e.b.y) }
+    }
+    if body.edges.is_empty() { lo = P { x: 0.0, y: 0.0 }; hi = P { x: 1.0, y: 1.0 } }
+    let k = how.tall / std.f32.max(hi.y - lo.y, 0.001)
+    let wide = (hi.x - lo.x) * k
+    let cut = cut_pages(wide, how.tall, how.paper)
+    let pages = cut.across * cut.down
+    // The art once, measured from its top left corner; every page looks at a different part of it.
+    let art = if how.filled { "0 g\n" } else { "0 G 0.9 w 1 j\n" }
+    for q in 0..body.loops.len() {
+        let end = if q + 1 < body.loops.len() { body.loops[q + 1] } else { body.edges.len() }
+        for i in body.loops[q]..end {
+            let e = body.edges[i]
+            let f = [e.a, P.lerp(e.a, e.c, 0.6666667), P.lerp(e.b, e.c, 0.6666667), e.b]
+            for j in 0..4u64 {
+                if j == 0 && i != body.loops[q] { continue }
+                let x = if how.flip { hi.x - f[j].x } else { f[j].x - lo.x }
+                num(mut art, x * k * PT)
+                num(mut art, (lo.y - f[j].y) * k * PT)
+                if j == 0 { art.push("m\n") }
+            }
+            art.push("c\n")
+        }
+        art.push("h\n")
+    }
+    art.push(if how.filled { "f*" } else { "S" })
+    let out = "%PDF-1.4\n"
+    let at: Vec<u64> = []
+    put_object(mut out, mut at, "<< /Type /Catalog /Pages 2 0 R >>")
+    let kids = ""
+    for i in 0..pages { kids.push("${5 + i * 2} 0 R ") }
+    put_object(mut out, mut at, "<< /Type /Pages /Count $pages /Kids [ $kids] >>")
+    put_object(mut out, mut at, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    let box = "-4 "
+    num(mut box, 0.0 - how.tall * PT - 4.0)
+    num(mut box, wide * PT + 4.0)
+    box.push("4")
+    put_object(mut out, mut at, "<< /Type /XObject /Subtype /Form /BBox [ $box ] /Length ${art.len()} >>\nstream\n$art\nendstream")
+    let rw = cut.w - 2.0 * EDGE
+    let rh = cut.h - 2.0 * EDGE
+    // One sheet holds the art in its middle; several are filled from the corner.
+    let ox = if cut.across == 1 { (rw - wide) * 0.5 } else { 0.0 }
+    let oy = if cut.down == 1 { (rh - how.tall) * 0.5 } else { 0.0 }
+    for r in 0..cut.down { for c in 0..cut.across {
+        let i = r * cut.across + c
+        let ink = "q "
+        num(mut ink, EDGE * PT)
+        num(mut ink, EDGE * PT)
+        num(mut ink, rw * PT)
+        num(mut ink, rh * PT)
+        ink.push("re W n 1 0 0 1 ")
+        num(mut ink, (EDGE + ox - c.to_f32() * (rw - LAP)) * PT)
+        num(mut ink, (cut.h - EDGE - oy + r.to_f32() * (rh - LAP)) * PT)
+        ink.push("cm /Art Do Q\n0.5 G 0.4 w\n")
+        // Marks to line the sheets up by: where this page's share ends.
+        for x in [EDGE, cut.w - EDGE] { for y in [EDGE, cut.h - EDGE] {
+            let sx: f32 = if x < cut.w * 0.5 { -1.0 } else { 1.0 }
+            let sy: f32 = if y < cut.h * 0.5 { -1.0 } else { 1.0 }
+            line(mut ink, x + sx, y, x + sx * 5.0, y)
+            line(mut ink, x, y + sy, x, y + sy * 5.0)
+        } }
+        ink.push("0 G 0.8 w\n")
+        line(mut ink, 20.0, 6.5, 70.0, 6.5)
+        for t in 0..6u64 { line(mut ink, 20.0 + t.to_f32() * 10.0, 6.5, 20.0 + t.to_f32() * 10.0, 8.5) }
+        ink.push("0 g BT /F 7 Tf ")
+        num(mut ink, 73.0 * PT)
+        num(mut ink, 6.5 * PT)
+        ink.push("Td (This line is 5 cm. Print at 100%. Stencil ${tenth(how.tall * 0.1)} cm tall${if how.flip { ", flipped" } else { "" }}. ${if pages > 1 { "Row ${r + 1}, column ${c + 1}. " } else { "" }}Page ${i + 1} of $pages.) Tj ET")
+        let size = ""
+        num(mut size, cut.w * PT)
+        num(mut size, cut.h * PT)
+        put_object(mut out, mut at, "<< /Type /Page /Parent 2 0 R /MediaBox [ 0 0 $size] /Resources << /Font << /F 3 0 R >> /XObject << /Art 4 0 R >> >> /Contents ${6 + i * 2} 0 R >>")
+        put_object(mut out, mut at, "<< /Length ${ink.len()} >>\nstream\n$ink\nendstream")
+    } }
+    let start = out.len()
+    out.push("xref\n0 ${at.len() + 1}\n0000000000 65535 f \n")
+    for a in at {
+        let digits = "$a"
+        for _ in digits.len()..10 { out.push("0") }
+        out.push(digits)
+        out.push(" 00000 n \n")
+    }
+    out.push("trailer\n<< /Size ${at.len() + 1} /Root 1 0 R >>\nstartxref\n$start\n%%EOF\n")
+    out
+}

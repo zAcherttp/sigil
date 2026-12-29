@@ -1,0 +1,128 @@
+/// Laying the art on a body: along a line drawn over a muscle, and round a limb. Only what is shown
+/// is laid; the art itself stays flat, so a stencil still prints flat.
+namespace sigil
+
+/// Where the art lies. With no line it lies flat and nothing moves.
+pub struct Lay {
+    way: Way = Way { pts: [], run: [] }
+    /// Art height `top` is at the start of the line, and one art unit is `k` units along it.
+    top: f32 = 0.0
+    k: f32 = 1.0
+    /// How far the art goes round the limb: 0 is flat, 1 reaches the limb's edges.
+    round: f32 = 0.0
+    /// Half the art's width.
+    half: f32 = 1.0
+}
+
+pub fn Lay.on(l: Lay) -> bool { l.way.pts.len() > 1 || l.round > 0.001 }
+
+pub fn Lay.twin(l: Lay) -> Lay { Lay { way: Way { pts: l.way.pts.clone(), run: l.way.run.clone() }, top: l.top, k: l.k, round: l.round, half: l.half } }
+
+/// Lays art standing from `lo` to `hi` along `line`, its top at the line's start.
+pub fn Lay.new(line: Vec<P>, lo: P, hi: P, round: f32) -> Lay {
+    // A muscle has no corners: iron the hand's own out.
+    let soft = thinned(line, 0.03)
+    for _ in 0..12u64 {
+        let old = soft.clone()
+        for i in 1..std.num.max<u64>(soft.len(), 2) - 1 { soft[i] = P.lerp(old[i], P.lerp(old[i - 1], old[i + 1], 0.5), 0.6) }
+    }
+    let way = Way.new(soft)
+    let k = way.len() / std.f32.max(hi.y - lo.y, 0.05)
+    Lay { way: move way, top: lo.y, k, round, half: std.f32.max(std.f32.max(std.f32.abs(lo.x), std.f32.abs(hi.x)), 0.05) }
+}
+
+/// The point `s` along the line and the way it heads there, past the ends as well.
+priv fn Lay.spine(l: Lay, s: f32) -> (P, f32) {
+    let len = l.way.len()
+    let c = std.num.clamp<f32>(s, 0.0, len)
+    let (p, _) = l.way.at(c)
+    let (a, _) = l.way.at(std.f32.max(c - 0.06, 0.0))
+    let (b, _) = l.way.at(std.f32.min(c + 0.06, len))
+    let h = std.f32.atan2(b.y - a.y, b.x - a.x)
+    (P { x: p.x + std.f32.cos(h) * (s - c), y: p.y + std.f32.sin(h) * (s - c) }, h)
+}
+
+/// Radius of the limb, in art units.
+priv fn Lay.limb(l: Lay) -> f32 { l.half / (std.f32.max(l.round, 0.001) * std.f32.HALF_PI) }
+
+/// Where art point `p` shows.
+pub fn Lay.place(l: Lay, p: P) -> P {
+    let x = p.x
+    if l.round > 0.001 {
+        let r = l.limb()
+        x = r * std.f32.sin(std.num.clamp<f32>(x / r, 0.0 - std.f32.HALF_PI, std.f32.HALF_PI))
+    }
+    if l.way.pts.len() < 2 { return P { x, y: p.y } }
+    let (c, h) = l.spine((p.y - l.top) * l.k)
+    P { x: c.x + std.f32.sin(h) * x * l.k, y: c.y - std.f32.cos(h) * x * l.k }
+}
+
+/// Which art point shows at `q`: what the hand is over.
+pub fn Lay.lift(l: Lay, q: P) -> P {
+    let x = q.x
+    let y = q.y
+    if l.way.pts.len() > 1 {
+        let best: f32 = 1000000.0
+        let at: f32 = 0.0
+        let len = l.way.len()
+        for i in 0..241u64 {
+            let s = lerp(-0.5, len + 0.5, i.to_f32() / 240.0)
+            let (c, _) = l.spine(s)
+            let e = P.dist(c, q)
+            if e < best { best = e; at = s }
+        }
+        for _ in 0..6u64 {
+            let (c, h) = l.spine(at)
+            at += (q.x - c.x) * std.f32.cos(h) + (q.y - c.y) * std.f32.sin(h)
+        }
+        let (c, h) = l.spine(at)
+        x = ((q.x - c.x) * std.f32.sin(h) - (q.y - c.y) * std.f32.cos(h)) / l.k
+        y = l.top + at / l.k
+    }
+    if l.round > 0.001 {
+        let r = l.limb()
+        x = r * std.f32.asin(std.num.clamp<f32>(x / r, -0.995, 0.995))
+    }
+    P { x, y }
+}
+
+/// Lays one blade's nodes, with long straight pieces cut short enough to bend.
+priv fn Lay.bend(l: Lay, from: [Node], b: Bound, mut out: Vec<Node>) -> Bound {
+    let at = out.len()
+    let lo = P { x: 9.0, y: 9.0 }
+    let hi = P { x: -9.0, y: -9.0 }
+    let h = std.hash.mix64((b.group << 1) | 1u64)
+    for i in 0..b.n {
+        let a = from[b.at + i]
+        let e = from[b.at + std.num.min<u64>(i + 1, b.n - 1)]
+        let cuts = if i + 1 < b.n { (P.dist(P { x: a.x, y: a.y }, P { x: e.x, y: e.y }) / 0.04).to_u64() + 1 } else { 1 }
+        for c in 0..cuts {
+            let t = c.to_f32() / cuts.to_f32()
+            let p = l.place(P { x: lerp(a.x, e.x, t), y: lerp(a.y, e.y, t) })
+            let r = lerp(a.r, e.r, t) * l.k
+            out.push(Node { x: p.x, y: p.y, r })
+            lo = P { x: std.f32.min(lo.x, p.x - r), y: std.f32.min(lo.y, p.y - r) }
+            hi = P { x: std.f32.max(hi.x, p.x + r), y: std.f32.max(hi.y, p.y + r) }
+            h = std.hash.mix64(h ^ ((p.x.to_bits().to_u64() << 32) | p.y.to_bits().to_u64()))
+            h = std.hash.mix64(h ^ r.to_bits().to_u64())
+        }
+    }
+    Bound { lo, hi, hash: h, at, n: out.len() - at, w: b.w * l.k, group: b.group }
+}
+
+/// `d` as it shows when laid: ready to paint, and nothing else.
+pub fn Design.laid(d: Design, l: Lay) -> Design {
+    let out = Design {}
+    for b in d.bounds { out.bounds.push(l.bend(d.nodes.view_of(), b, mut out.nodes)) }
+    for b in d.cut_bounds { out.cut_bounds.push(l.bend(d.cut_nodes.view_of(), b, mut out.cut_nodes)) }
+    move out
+}
+
+/// Changes whenever the art or how it lies does.
+pub fn Design.mark(d: Design, l: Lay) -> u64 {
+    let h = std.hash.mix64((l.k.to_bits().to_u64() << 32) | l.round.to_bits().to_u64())
+    for p in l.way.pts { h = std.hash.mix64(h ^ ((p.x.to_bits().to_u64() << 32) | p.y.to_bits().to_u64())) }
+    for b in d.bounds { h = std.hash.mix64(h ^ b.hash) }
+    for b in d.cut_bounds { h = std.hash.mix64(h ^ (b.hash + 1)) }
+    h
+}

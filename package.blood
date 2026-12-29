@@ -1,11 +1,20 @@
 Package {
     name: "sigil"
+    src: "."
     entry: "sigil.main"
     toolchain: "0.0.26"
-    // Only to ask macOS for the priority a drawing app is meant to have; see `Pace`.
-    ffi: Ffi { symbols: ["pthread_set_qos_class_self_np"] }
+    // The priority a drawing app is meant to have (`Pace`), and photos, pictures and movies (`Mac`).
+    ffi: Ffi {
+        symbols: ["pthread_set_qos_class_self_np", "sigil_*"]
+        macos: Link {
+            c_sources: ["src/mac/sigil_mac.m"]
+            c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
+            frameworks: ["AVFoundation", "CoreGraphics", "CoreMedia", "CoreVideo", "Foundation", "ImageIO"]
+        }
+    }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "motion", source: .Blood }
     ]

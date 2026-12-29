@@ -5,8 +5,8 @@ const PANEL_W: f32 = 296.0
 const FIELD_W: f32 = 256.0
 const TITLE_H: f32 = 108.0
 const FRAME: f32 = 0.0166667
-const FORMS: [Form; 7] = [.Link, .Spine, .Mask, .Heart, .Tendril, .Halo, .Blank]
-const FORM_NAMES: [str; 7] = ["Link", "Spine", "Mask", "Heart", "Tendril", "Halo", "Blank"]
+const FORMS: [Form; 8] = [.Link, .Spine, .Mask, .Heart, .Tendril, .Halo, .Wing, .Blank]
+const FORM_NAMES: [str; 8] = ["Link", "Spine", "Mask", "Heart", "Tendril", "Halo", "Wing", "Blank"]
 pub const TURNS: [u64; 6] = [1, 3, 4, 5, 6, 8]
 pub const TOOLS: [Tool; 6] = [.Spine, .Blade, .Eye, .Cut, .Pull, .Erase]
 const TOOL_NAMES: [str; 6] = ["Spine", "Blade", "Eye", "Cut", "Pull", "Erase"]
@@ -26,6 +26,20 @@ pub enum Msg {
     Step { which: Num, up: bool }
     Typed
     Mend
+    /// Something that needs the outside world; the frame loop does it.
+    Want(Ask)
+    PickHand(Hand)
+    DropPhoto
+    LieFlat
+    PickTone(u64)
+    AnyTone
+    PickPaper(u64)
+    Flip
+    Filled(u64)
+    OwnDown { pad: u64, p: P }
+    OwnMove(P)
+    OwnUp
+    OwnClear
     PickForm(u64)
     Slide { which: u64, to: f32 }
     PickMirror(u64)
@@ -39,7 +53,6 @@ pub enum Msg {
     Mutate
     Replay
     Undo
-    Export
     PenDown(P)
     PenMove(P)
     PenUp
@@ -59,32 +72,53 @@ const TABS: [Tab; 3] = [.Design, .Style, .Tattoo]
 /// The numbers that can be typed: the pen's size in percent, the tattoo's height in centimetres, and
 /// the artist's two limits in millimetres.
 @derive(Copy, Eq)
-pub enum Num { Pen, Tall, Line, Gap }
+pub enum Num { Pen, Tall, Line, Gap, Zoom, Spin, Round }
 
 priv fn Num.range(n: Num) -> (f32, f32) {
-    match n { .Pen => (5.0, 400.0), .Tall => (1.0, 120.0), .Line => (0.1, 5.0), .Gap => (0.1, 10.0) }
+    match n { .Pen => (5.0, 400.0), .Tall => (1.0, 120.0), .Line => (0.1, 5.0), .Gap => (0.1, 10.0), .Zoom => (20.0, 600.0), .Spin => (-180.0, 180.0), .Round => (0.0, 100.0) }
 }
 
 pub fn State.num(s: State, n: Num) -> f32 {
-    match n { .Pen => s.size * 100.0, .Tall => s.fit.tall * 0.1, .Line => s.fit.line, .Gap => s.fit.gap }
+    match n { .Pen => s.size * 100.0, .Tall => s.fit.tall * 0.1, .Line => s.fit.line, .Gap => s.fit.gap, .Zoom => s.photo.zoom * 100.0, .Spin => s.photo.turn, .Round => s.lay.round * 100.0 }
 }
 
 priv fn State.set_num(mut s: State, n: Num, x: f32) {
     let (lo, hi) = n.range()
     let to = std.num.clamp<f32>(x, lo, hi)
-    match n { .Pen => s.size = to * 0.01, .Tall => s.fit.tall = to * 10.0, .Line => s.fit.line = to, .Gap => s.fit.gap = to }
+    match n { .Pen => s.size = to * 0.01, .Tall => s.fit.tall = to * 10.0, .Line => s.fit.line = to, .Gap => s.fit.gap = to
+        .Zoom => { s.photo.zoom = to * 0.01; s.repaint = true }
+        .Spin => { s.photo.turn = to; s.repaint = true }
+        .Round => {
+            let (lo, hi) = s.art.frame()
+            if s.lay.way.pts.len() < 2 { s.lay.half = std.f32.max(std.f32.max(std.f32.abs(lo.x), std.f32.abs(hi.x)), 0.05) }
+            s.lay.round = to * 0.01
+            s.repaint = true
+        }
+    }
 }
 
 /// How long the art must lie still before it is checked, so checking never slows a hand.
 const REST: f32 = 0.35
 
+/// What a drag on the stage does.
+@derive(Copy, Eq)
+pub enum Hand { Draw, Photo, Line }
+
 /// What undo restores.
-struct Snap { cfg: Cfg, word: Vec<Glyph>, marks: Vec<Mark>, art: Design }
+struct Snap { cfg: Cfg, word: Vec<Glyph>, marks: Vec<Mark>, art: Design, own: Vec<Thorn>, lay: Lay }
+
+/// What a button asks of the world outside the window.
+@derive(Copy, Eq)
+pub enum Ask { Nothing, Svg, Picture, Stencil, Clip, Photo, Thorns }
 
 pub struct State {
     cfg: Cfg
     line: Line = .Solid
     skin: Skin = .Skin
+    /// Which of the ten skin tones, and the ones the random button has not dealt yet.
+    tone: u64 = 4
+    deck: Vec<u64> = []
+    dice: Rng = Rng.new(1)
     /// The bound intention this sigil grew from, if any.
     word: Vec<Glyph> = []
     marks: Vec<Mark> = []
@@ -120,7 +154,19 @@ pub struct State {
     whole: Option<Design> = Option.None
     /// The look changed, so every tile needs painting.
     repaint: bool = true
-    saving: bool = false
+    ask: Ask = .Nothing
+    hand: Hand = .Draw
+    photo: Photo = Photo {}
+    /// How the art lies on the photo, the art as it shows there, and what that was made from.
+    lay: Lay = Lay {}
+    laid: Design = Design {}
+    laid_for: u64 = 0
+    print: Print = Print {}
+    own: Vec<Thorn> = []
+    /// The pad being drawn on, and the line so far.
+    pad: u64 = 99
+    pad_line: Vec<P> = []
+    reel: Option<Reel> = Option.None
     /// The number box being typed in, and what it says so far.
     typing: Option<Num> = Option.None
     typed: str = ""
@@ -135,7 +181,7 @@ pub struct State {
 }
 
 pub fn State.open(cfg: Cfg) -> State {
-    let s = State { cfg, name: wordmark() }
+    let s = State { cfg, name: wordmark(), own: thorns_from("") }
     for f in FORMS {
         let small = Cfg { form: f, seed: 5, detail: 2, growth: 0.15, thorns: 0.6, curl: 0.4, weight: 0.8, chaos: 0.1, sym: home_sym(f) }
         let line: Vec<Mark> = if f is .Blank { [Mark { tool: .Spine, grower: .Horns, size: 0.9, pts: [P { x: 0.12, y: -0.85 }, P { x: 0.55, y: -0.35 }, P { x: 0.10, y: 0.15 }, P { x: 0.5, y: 0.8 }] }] } else { [] }
@@ -147,12 +193,12 @@ pub fn State.open(cfg: Cfg) -> State {
 }
 
 pub fn home_sym(f: Form) -> u64 {
-    match f { .Link | .Tendril => 10, .Spine | .Mask | .Heart | .Blank => 11, .Halo => 60 }
+    match f { .Link | .Tendril | .Wing => 10, .Spine | .Mask | .Heart | .Blank => 11, .Halo => 60 }
 }
 
 /// Makes the art again from what it is made of.
 pub fn State.rebuild(mut s: State) {
-    s.art = build(s.cfg, s.word, s.marks)
+    s.art = build_with(s.cfg, s.word, s.marks, s.own)
     s.base = .None
     s.whole = .None
     s.fresh = false
@@ -186,13 +232,36 @@ pub fn State.frame(mut s: State, dt: f32) {
     if s.grown < 1.0 { s.grown = std.f32.min(s.grown + dt * s.speed, 1.0); s.repaint = true }
     s.note_left = std.f32.max(s.note_left - dt, 0.0)
     s.rite.step(dt)
-    if s.fresh {
+    if s.fresh && s.hand is .Draw {
         if s.pen.is_empty() { s.rebuild() } else if s.drawn() { s.sketch(true) }
     }
     if s.checking() {
         s.rested += dt
         if s.rested > REST { s.report = .Some(inspect(s.art, s.cfg.flow, s.fit)) }
     }
+}
+
+/// The colours in use: a skin tone, or one of the other grounds.
+pub fn State.palette(s: State) -> Palette { if s.skin is .Skin { skin_palette(s.tone) } else { s.skin.palette() } }
+
+/// The inks the art is painted with: pigment in the skin when there is a photo under it.
+pub fn State.inks(s: State) -> Palette { if s.photo.here() { s.palette().on_photo(s.skin) } else { s.palette() } }
+
+/// Deals a skin tone at random. All ten come up once before any comes up again, so none is favoured.
+pub fn State.deal(mut s: State) {
+    if s.deck.is_empty() {
+        for i in 0..TONES { s.deck.push(i) }
+        for i in 1..TONES {
+            let j = s.dice.next() % (i + 1)
+            let a = s.deck[i]
+            s.deck[i] = s.deck[j]
+            s.deck[j] = a
+        }
+        // The last one dealt is not dealt twice in a row.
+        if s.deck[TONES - 1] == s.tone { s.deck[TONES - 1] = s.deck[0]; s.deck[0] = s.tone }
+    }
+    s.tone = s.deck[s.deck.len() - 1]
+    s.deck.truncate(s.deck.len() - 1)
 }
 
 /// Whether the art is waiting to be checked.
@@ -203,7 +272,7 @@ priv fn State.drawn(s: State) -> bool {
     match s.tool { .Pull | .Eye => s.pen.len() > 1, .Erase => false, _ => path_len(s.pen) > 0.06 }
 }
 
-priv fn copy_marks(marks: Vec<Mark>) -> Vec<Mark> {
+pub fn copy_marks(marks: Vec<Mark>) -> Vec<Mark> {
     let out: Vec<Mark> = []
     for m in marks { out.push(m.duplicate()) }
     move out
@@ -211,7 +280,7 @@ priv fn copy_marks(marks: Vec<Mark>) -> Vec<Mark> {
 
 priv fn State.keep_past(mut s: State) {
     if s.past.len() >= 60 { let _ = try s.past.remove(0) }
-    s.past.push(Snap { cfg: s.cfg, word: s.word.clone(), marks: copy_marks(s.marks), art: s.art.twin() })
+    s.past.push(Snap { cfg: s.cfg, word: s.word.clone(), marks: copy_marks(s.marks), art: s.art.twin(), own: copy_thorns(s.own), lay: s.lay.twin() })
 }
 
 /// Rebuilds and draws the whole sigil on again.
@@ -221,7 +290,7 @@ pub fn State.regrow(mut s: State) {
     s.speed = 0.5
 }
 
-priv fn State.say(mut s: State, note: str) {
+pub fn State.say(mut s: State, note: str) {
     s.note = note.clone()
     s.note_left = 4.0
 }
@@ -232,7 +301,7 @@ pub fn State.slider(s: State, which: u64) -> f32 {
 
 /// Whether another frame is due without waiting for an event.
 pub fn State.moving(s: State) -> bool {
-    s.grown < 1.0 || s.fresh || s.repaint || s.note_left > 0.0 || s.checking() || (s.line is .Liquid) || !(s.rite.phase is .Off)
+    s.grown < 1.0 || s.fresh || s.repaint || s.note_left > 0.0 || s.checking() || s.reel is .Some(_) || (s.line is .Liquid) || !(s.rite.phase is .Off)
 }
 
 /// Brings the pictures up to date for a window of `vp` points at `z` pixels each.
@@ -243,13 +312,20 @@ pub fn State.picture(mut s: State, vp: ui.Size, z: u64) needs { std.tasks.Tasks 
     if phase is .Off {
         let stage = ui.Size { w: std.f32.max(vp.w - PANEL_W, 200.0), h: std.f32.max(vp.h - BAR_H, 200.0) }
         let pose = stage_pose(stage.w, stage.h)
-        s.board.aim(View { x: pose.x, y: pose.y, k: pose.k, w: stage.w, h: stage.h, z })
+        s.board.aim(View { x: pose.x, y: pose.y, k: pose.k, w: stage.w, h: stage.h, z, web: s.lay.k })
+        if s.board.cover(s.photo, s.palette().bg) { s.repaint = true }
+        if s.lay.on() {
+            let mark = s.art.mark(s.lay)
+            if mark != s.laid_for { s.laid = s.art.laid(s.lay); s.laid_for = mark }
+        }
         let settled = if s.base is .Some(n) { n.blades } else { s.art.bounds.len() }
-        s.board.update(s.art, s.cfg.flow, settled, Look { line: s.line, pal: s.skin.palette(), grown: s.grown, clock: s.clock }, if s.repaint { .All } else if s.line is .Liquid { .Shimmer } else { .Still }, s.rite.fire)
+        let shown = if s.lay.on() { s.laid } else { s.art }
+        s.board.update(shown, s.cfg.flow, settled, Look { line: s.line, pal: s.inks(), grown: s.grown, clock: s.clock }, if s.repaint { .All } else if s.line is .Liquid { .Shimmer } else { .Still }, s.rite.fire)
         s.repaint = false
         return
     }
     if !(phase is .Rise || phase is .Charged || phase is .Burn) { s.repaint = false; return }
+    let _ = s.board.cover(Photo {}, s.palette().bg)
     let pose = stage_pose(vp.w, vp.h)
     s.board.aim(View { x: pose.x, y: pose.y - 24.0, k: pose.k - 30.0, w: vp.w, h: vp.h, z })
     let t = s.rite.t
@@ -267,7 +343,7 @@ pub fn State.picture(mut s: State, vp: ui.Size, z: u64) needs { std.tasks.Tasks 
 
 /// Paints the form tiles when the skin or the chosen form changed.
 priv fn State.picture_tiles(mut s: State, z: u64) needs { std.tasks.Tasks } {
-    let pal = s.skin.palette()
+    let pal = s.palette()
     let on = if s.word.is_empty() { form_ix(s.cfg.form) } else { 99 }
     let key = 1 + on + 100 * (z + 10 * (pal.bg.r * 1000.0).to_u64()) + 100000000 * (pal.ink.b * 1000.0).to_u64()
     if key == s.tiled { return }
@@ -286,12 +362,12 @@ priv fn grow_width(w: f32) -> f32 {
 
 /// Paints the pictures on the buttons that changed: the spines with the sliders, all with the skin.
 priv fn State.picture_samples(mut s: State, vp: ui.Size, z: u64) needs { std.tasks.Tasks } {
-    let pal = s.skin.palette()
+    let pal = s.palette()
     let wide = grow_width(vp.w)
     let same = if s.grown_for is .Some(c) { c == s.cfg } else { false }
-    if s.samples.is_empty() { for i in 0..SAMPLES { s.samples.push(make_sample(i, s.cfg, wide)); s.pics.push(Board {}) } }
+    if s.samples.is_empty() { for i in 0..SAMPLES { s.samples.push(make_sample(i, s.cfg, wide, s.own)); s.pics.push(Board {}) } }
     else if (!same || wide != s.grow_w) && s.pen.is_empty() {
-        for i in AT_GROW..AT_LINE { s.samples[i] = make_sample(i, s.cfg, wide) }
+        for i in AT_GROW..AT_LINE { s.samples[i] = make_sample(i, s.cfg, wide, s.own) }
     }
     s.grown_for = .Some(s.cfg)
     s.grow_w = wide
@@ -304,7 +380,7 @@ priv fn State.picture_samples(mut s: State, vp: ui.Size, z: u64) needs { std.tas
     for i in 0..SAMPLES {
         if !s.samples[i].stale { continue }
         let line = s.samples[i].line
-        let own = if i >= AT_SKIN && i < AT_MIRROR { SKINS[i - AT_SKIN].palette() } else { Palette { bg: pal.panel, ..pal } }
+        let own = if i > AT_SKIN && i < AT_MIRROR { SKINS[i - AT_SKIN].palette() } else if i == AT_SKIN { skin_palette(s.tone) } else { Palette { bg: pal.panel, ..pal } }
         let flow: f32 = if i >= AT_GROW && i < AT_LINE { s.cfg.flow } else { 0.4 }
         let (w, h, k) = (s.samples[i].w, s.samples[i].h, s.samples[i].k)
         s.pics[i].aim(View { x: w * 0.5, y: h * 0.5, k, w, h, z })
@@ -324,7 +400,7 @@ pub fn State.send(mut s: State, mut sh: ui.Window) -> bool needs { ui.WindowHost
 
 pub fn State.file_name(s: State) -> str {
     let kind = if s.word.is_empty() { std.text.ascii_lower_str(FORM_NAMES[form_ix(s.cfg.form)]) } else { "bound" }
-    "$kind-${s.cfg.seed % 100000}-${s.cfg.detail % 1000}.svg"
+    "$kind-${s.cfg.seed % 100000}-${s.cfg.detail % 1000}"
 }
 
 pub fn form_ix(f: Form) -> u64 {
@@ -332,21 +408,43 @@ pub fn form_ix(f: Form) -> u64 {
     0
 }
 
-/// Writes the sigil to `exports/` and says where.
-pub fn State.save(mut s: State) needs { std.sys.Fs } {
-    let path = std.path.join("exports", s.file_name())
+/// Writes the art to `path` as an SVG and says so.
+pub fn State.save_svg(mut s: State, path: str) needs { std.sys.Fs } {
+    s.write(path, to_svg(s.art, s.cfg.flow, s.line, s.palette()))
+}
+
+/// Writes the stencil to `path` as a PDF at true size.
+pub fn State.save_stencil(mut s: State, path: str) needs { std.sys.Fs } {
+    s.write(path, to_pdf(s.art, s.cfg.flow, Print { tall: s.fit.tall, ..s.print }))
+}
+
+priv fn State.write(mut s: State, path: str, text: str) needs { std.sys.Fs } {
     try {
-        std.sys.Fs.make_dir_all("exports")?
-        std.sys.write_text(path, to_svg(s.art, s.cfg.flow, s.line, s.skin))?
+        std.sys.write_text(path, text)?
         s.say("Saved $path")
     } catch {
         std.sys.IoError { .. } => s.say("Could not write to $path")
     }
 }
 
+/// Puts `p` under the art.
+pub fn State.set_photo(mut s: State, move p: Photo, stage: ui.Size) {
+    let pose = stage_pose(stage.w, stage.h)
+    p.fill_stage(stage.w, stage.h, pose.k)
+    s.photo = move p
+    s.repaint = true
+    s.hand = .Line
+    s.say("Draw a line down the muscle. The art will lie along it.")
+}
+
+/// Starts filming the art growing, into `path`.
+pub fn State.film(mut s: State, path: str) {
+    s.reel = .Some(Reel.new(path, s.cfg, build_with(s.cfg, s.word, [], s.own), s.marks, s.art, s.lay, s.line, s.inks()))
+}
+
 pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     if !(msg is .Slide { .. }) && !(msg is .Tick) { s.held = 99 }
-    if !(msg is .Tick || msg is .PickTab(_) || msg is .PickLine(_) || msg is .PickSkin(_) || msg is .PickTool(_) || msg is .PickGrower(_) || msg is .Typed || msg is .Export) {
+    if !(msg is .Tick || msg is .PickTab(_) || msg is .PickLine(_) || msg is .PickSkin(_) || msg is .PickTool(_) || msg is .PickGrower(_) || msg is .Typed || msg is .Want(_) || msg is .PickHand(_) || msg is .PickTone(_) || msg is .AnyTone || msg is .Flip || msg is .PickPaper(_) || msg is .Filled(_)) {
         s.report = .None
         s.rested = 0.0
     }
@@ -355,7 +453,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .PickTab(i) => s.tab = TABS[i]
         .Type { which, text } => {
             // Half-typed or out of range numbers wait until they make sense.
-            let x = (std.num.parse_f64(text) ?? -1.0).to_f32()
+            let x = (std.num.parse_f64(text) ?? -9999.0).to_f32()
             let (lo, hi) = which.range()
             if x >= lo && x <= hi { s.set_num(which, x) }
             s.typing = .Some(which)
@@ -365,7 +463,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Step { which, up } => {
             let x = s.num(which)
             let edge = if up { x + 0.001 } else { x - 0.001 }
-            let by: f32 = match which { .Pen => if edge < 50.0 { 5.0 } else { 10.0 }, .Tall => if edge < 5.0 { 0.5 } else { 1.0 }, _ => 0.1 }
+            let by: f32 = match which { .Pen => if edge < 50.0 { 5.0 } else { 10.0 }, .Tall => if edge < 5.0 { 0.5 } else { 1.0 }, .Zoom | .Spin => 5.0, .Round => 10.0,  _ => 0.1 }
             s.set_num(which, std.f32.round((if up { x + by } else { x - by }) / by) * by)
         }
         .Mend => {
@@ -430,14 +528,39 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.word = s.past[last].word.clone()
             s.marks = copy_marks(s.past[last].marks)
             s.art = s.past[last].art.twin()
+            s.own = copy_thorns(s.past[last].own)
+            s.lay = s.past[last].lay.twin()
             s.past.truncate(last)
             s.repaint = true
+            s.grown_for = .None
             s.grown = 1.0
         }
-        // The frame loop does the writing; see `State.save`.
-        .Export => s.saving = true
-        .PenDown(p) => {
-            if s.tool is .Erase {
+        // The frame loop does these; see `errand`.
+        .Want(a) => s.ask = a
+        .PickHand(h) => { s.hand = if s.hand == h { .Draw } else { h }; s.pen = [] }
+        .DropPhoto => { s.photo = Photo {}; s.hand = .Draw; s.lay = Lay {}; s.repaint = true }
+        .LieFlat => { s.keep_past(); s.lay = Lay { round: s.lay.round, half: s.lay.half }; s.repaint = true }
+        .PickTone(i) => { s.tone = std.num.min<u64>(i, TONES - 1); s.skin = .Skin; s.repaint = true }
+        .AnyTone => { s.deal(); s.skin = .Skin; s.repaint = true }
+        .PickPaper(i) => s.print.paper = if i == 0 { .A4 } else { .Letter }
+        .Flip => s.print.flip = !s.print.flip
+        .Filled(i) => s.print.filled = i == 1
+        .OwnDown { pad, p } => { s.pad = pad; s.pad_line = [p] }
+        .OwnMove(p) => if s.pad < PADS && P.dist(s.pad_line[s.pad_line.len() - 1], p) > 0.02 { s.pad_line.push(p) }
+        .OwnUp => if s.pad < PADS {
+            let t = read_thorn(s.pad_line)
+            if !t.pts.is_empty() {
+                s.keep_past()
+                s.own[s.pad] = move t
+                s.own_changed()
+            }
+            s.pad = 99
+            s.pad_line = []
+        }
+        .OwnClear => { s.keep_past(); s.own = thorns_from(""); s.own_changed() }
+        .PenDown(q) => {
+            let p = if s.hand is .Draw && s.lay.on() { s.lay.lift(q) } else { q }
+            if !(s.hand is .Draw) { s.pen = [p] } else if s.tool is .Erase {
                 if mark_at(s.marks, p, s.cfg.sym) is .Some(i) {
                     s.keep_past()
                     let _ = try s.marks.remove(i)
@@ -448,14 +571,28 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 s.pen = [p]
             }
         }
-        .PenMove(p) => if !s.pen.is_empty() {
+        .PenMove(q) => if !s.pen.is_empty() {
+            let p = if s.hand is .Draw && s.lay.on() { s.lay.lift(q) } else { q }
+            if s.hand is .Photo {
+                s.photo.at = P { x: s.photo.at.x + p.x - s.pen[0].x, y: s.photo.at.y + p.y - s.pen[0].y }
+                s.pen = [p]
+                s.repaint = true
+                return move cmds
+            }
+            if s.hand is .Line { if P.dist(s.pen[s.pen.len() - 1], p) > 0.004 { s.pen.push(p); s.repaint = true }; return move cmds }
             // Streamlined, as tldraw does it: each point eases toward the hand, which irons out jitter.
             let last = s.pen[s.pen.len() - 1]
             let to = if s.tool is .Pull || s.tool is .Eye { p } else { P.lerp(last, p, 0.60) }
             if P.dist(last, to) > 0.0015 { s.pen.push(to); s.fresh = true }
         }
         .PenUp => {
-            if s.drawn() {
+            if s.hand is .Line && path_len(s.pen) > 0.2 {
+                s.keep_past()
+                let (lo, hi) = s.art.frame()
+                s.lay = Lay.new(s.pen, lo, hi, s.lay.round)
+                s.hand = .Draw
+                s.repaint = true
+            } else if s.hand is .Draw && s.drawn() {
                 // The undo step holds the art from before the stroke.
                 s.lift()
                 s.keep_past()
@@ -498,6 +635,14 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
     move cmds
 }
 
+/// Regrows everything after a drawn thorn changed, and has it kept for next time.
+priv fn State.own_changed(mut s: State) {
+    s.rebuild()
+    s.grown = 1.0
+    s.grown_for = .None
+    s.ask = .Thorns
+}
+
 /// Where the sigil sits in a stage `w` by `h`.
 pub fn stage_pose(w: f32, h: f32) -> Pose {
     Pose { x: w * 0.5, y: h * 0.5, k: std.f32.max(std.f32.min(w, h) * 0.5 - 34.0, 40.0) }
@@ -509,7 +654,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         draw_ritual(s, mut v, vp)
         return
     }
-    let pal = s.skin.palette()
+    let pal = s.palette()
     let theme: ui.tokens.Theme = if pal.light { .Light } else { .Dark }
     let stage = ui.Size { w: std.f32.max(vp.w - PANEL_W, 200.0), h: vp.h }
     let pose = stage_pose(stage.w, stage.h - BAR_H)
@@ -519,7 +664,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'p' }, ui.Mods {}, .Replay)
     v.key(.Char { ch: 'b' }, ui.Mods {}, .Rite)
     v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo)
-    v.key(.Char { ch: 's' }, ui.Mods { cmd: true }, .Export)
+    v.key(.Char { ch: 's' }, ui.Mods { cmd: true }, .Want(.Svg))
     let bg = v.style(ui.Style { bg: .Some(pal.bg) })
     v.row("root", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
         let clip = v.style(ui.Style { bg: .Some(pal.bg), clip_children: true })
@@ -541,7 +686,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             paint(mut v, segs, stage)
             let foot = if s.note_left > 0.0 { s.note } else if s.cfg.form is .Blank && s.marks.is_empty() && s.word.is_empty() { "Draw a line. It becomes the spine." } else { "" }
             if !foot.is_empty() {
-                let st = v.style(ui.Style { color: .Some(pal.soft), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+                let st = v.style(ui.Style { color: .Some(pal.quiet), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
                 v.col("foot", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets.all(20.0) }) { mut v =>
                     v.text("note", foot, st)
                 }
@@ -555,6 +700,14 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 
 /// The mirror axes, and the hand's own line under every copy.
 priv fn guides(s: State, pal: Palette, pose: Pose, mut segs: Vec<Seg>) {
+    if !(s.hand is .Draw) {
+        for i in 1..std.num.max<u64>(s.pen.len(), 1) {
+            let p = P { x: pose.x + s.pen[i - 1].x * pose.k, y: pose.y + s.pen[i - 1].y * pose.k }
+            let q = P { x: pose.x + s.pen[i].x * pose.k, y: pose.y + s.pen[i].y * pose.k }
+            segs.push(Seg { a: p, c: P.lerp(p, q, 0.5), b: q, w: 3.0, ink: pal.hot })
+        }
+        return
+    }
     let mirror = s.cfg.sym % 10
     let busy = !s.pen.is_empty()
     if busy || (s.cfg.form is .Blank && s.marks.is_empty() && s.word.is_empty()) {
@@ -577,14 +730,14 @@ priv fn guides(s: State, pal: Palette, pose: Pose, mut segs: Vec<Seg>) {
     }
     if !busy && s.tab is .Tattoo { if s.report is .Some(r) { for i in 0..std.num.min<u64>(r.flaws.len(), 160) {
         let e = r.flaws[i]
-        ring(mut segs, pose, e.p, e.r * pose.k + 7.0, if e.gap { gap_ink(pal) } else { pal.hot })
+        ring(mut segs, pose, s.lay.place(e.p), e.r * s.lay.k * pose.k + 7.0, if e.gap { gap_ink(pal) } else { pal.hot })
     } } }
     if !busy { return }
     for c in 0..copies(s.cfg.sym) {
         let w: f32 = if c == 0 { 2.0 } else { 1.0 }
         if s.tool is .Pull || s.tool is .Eye {
             // A ring for how far the tool reaches.
-            let o = turned(s.pen[0], c, s.cfg.sym)
+            let o = s.lay.place(turned(s.pen[0], c, s.cfg.sym))
             let r = if s.tool is .Pull { pull_reach(s.size) * 0.7 } else { P.dist(s.pen[0], s.pen[s.pen.len() - 1]) }
             for i in 0..40u64 {
                 let a = std.f32.TAU * i.to_f32() / 40.0
@@ -597,8 +750,8 @@ priv fn guides(s: State, pal: Palette, pose: Pose, mut segs: Vec<Seg>) {
         }
         // Only the last of it: the art itself shows the rest.
         for i in std.num.max<u64>(s.pen.len(), 13) - 12..s.pen.len() {
-            let a = turned(s.pen[i - 1], c, s.cfg.sym)
-            let b = turned(s.pen[i], c, s.cfg.sym)
+            let a = s.lay.place(turned(s.pen[i - 1], c, s.cfg.sym))
+            let b = s.lay.place(turned(s.pen[i], c, s.cfg.sym))
             let p = P { x: pose.x + a.x * pose.k, y: pose.y + a.y * pose.k }
             let q = P { x: pose.x + b.x * pose.k, y: pose.y + b.y * pose.k }
             segs.push(Seg { a: p, c: P.lerp(p, q, 0.5), b: q, w, ink: pal.hot })
@@ -696,7 +849,7 @@ priv fn design_tab(s: State, mut v: ui.View<Msg>, pal: Palette, theme: ui.tokens
             }
             v.row("b", ui.Box { gap: 8.0 }) { mut v =>
                 act(mut v, pal, "clear", "Clear", false, .Clear)
-                act(mut v, pal, "export", "Save SVG", false, .Export)
+                act(mut v, pal, "export", "Save SVG", false, .Want(.Svg))
             }
             v.row("c", ui.Box {}) { mut v =>
                 act(mut v, pal, "rite", "Bind an intention", true, .Rite)
@@ -710,8 +863,81 @@ priv fn style_tab(s: State, mut v: ui.View<Msg>, pal: Palette, theme: ui.tokens.
         choices(s, mut v, pal, "Line", AT_LINE, ["Solid", "Outline", "Liquid"], line_ix) { i => Msg.PickLine(i) }
         let skin_ix: u64 = 0
         for i in 0..5u64 { if SKINS[i] == s.skin { skin_ix = i } }
-        choices(s, mut v, pal, "Skin", AT_SKIN, SKIN_NAMES, skin_ix) { i => Msg.PickSkin(i) }
+        choices(s, mut v, pal, "Ground", AT_SKIN, SKIN_NAMES, skin_ix) { i => Msg.PickSkin(i) }
+    tones(s, mut v, pal)
 
+    heading(mut v, pal, "Your own thorns")
+    let line = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    v.text_box("own_how", "Draw one from the root up. Everything grows them from then on.", .Fill, .Hug, line)
+    v.row("pads", ui.Box { gap: 8.0 }) { mut v => for i in 0..PADS { pad(s, mut v, pal, i) } }
+    let any = false
+    for t in s.own { if !t.pts.is_empty() { any = true } }
+    if any { v.row("own_acts", ui.Box {}) { mut v => act(mut v, pal, "own_clear", "Go back to the built-in thorns", false, .OwnClear) } }
+}
+
+/// Ten squares of one size, one for each skin tone, and a button that picks for you.
+priv fn tones(s: State, mut v: ui.View<Msg>, pal: Palette) {
+    let st = v.style(ui.Style { color: .Some(pal.soft), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    v.col("tones", ui.Box { gap: 6.0 }) { mut v =>
+        v.text("name", "Skin tone", st)
+        for r in 0..2u64 {
+            v.row_ix(r, ui.Box { gap: 4.0 }) { mut v =>
+                for q in 0..5u64 {
+                    let i = r * 5 + q
+                    let on = s.skin is .Skin && s.tone == i
+                    let box = v.style(ui.Style {
+                        bg: .Some(tone(i)), radius: 4.0, border_w: if on { 3.0 } else { 1.0 }
+                        border: .Some(if on { pal.hot } else { ui.Color.mix_srgb(pal.panel, pal.ink, 0.22) }), hover_border: .Some(if on { pal.hot } else { pal.ink })
+                    })
+                    v.stack("tone$i", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 48.0 }, style: box }) { mut v =>
+                        v.on_click(.PickTone(i))
+                        v.describe_label("Skin tone ${i + 1} of 10")
+                    }
+                }
+            }
+        }
+        v.row("any", ui.Box {}) { mut v => act(mut v, pal, "any_tone", "Random tone", false, .AnyTone) }
+    }
+}
+
+const PAD_W: f32 = 80.0
+const PAD_H: f32 = 96.0
+
+/// A pad to draw one thorn on: its root on the floor, its tip anywhere above.
+priv fn pad(s: State, mut v: ui.View<Msg>, pal: Palette, i: u64) {
+    let box = v.style(ui.Style {
+        bg: .Some(ui.Color.mix_srgb(pal.panel, pal.ink, 0.04)), radius: 4.0, clip_children: true
+        border_w: 1.0, border: .Some(ui.Color.mix_srgb(pal.panel, pal.ink, 0.22)), hover_border: .Some(pal.ink)
+    })
+    v.stack("pad$i", ui.Box { w: .Fixed { pt: PAD_W }, h: .Fixed { pt: PAD_H }, style: box }) { mut v =>
+        v.on_drag { ev =>
+            let p = P { x: (ev.x - ev.rect.x) / PAD_H, y: (ev.y - ev.rect.y) / PAD_H }
+            match ev.kind {
+                .Start => .Some(Msg.OwnDown { pad: i, p })
+                .Move => .Some(Msg.OwnMove(p))
+                .End | .Cancel => .Some(Msg.OwnUp)
+            }
+        }
+        v.describe_label("Thorn ${i + 1}")
+        let segs: Vec<Seg> = []
+        let floor = PAD_H - 14.0
+        segs.push(Seg { a: P { x: 8.0, y: floor }, c: P { x: 8.0, y: floor }, b: P { x: PAD_W - 8.0, y: floor }, w: 3.0, ink: pal.ink, flat: true })
+        if s.pad == i {
+            for q in 1..s.pad_line.len() {
+                let a = P { x: s.pad_line[q - 1].x * PAD_H, y: s.pad_line[q - 1].y * PAD_H }
+                let b = P { x: s.pad_line[q].x * PAD_H, y: s.pad_line[q].y * PAD_H }
+                segs.push(Seg { a, c: P.lerp(a, b, 0.5), b, w: 2.5, ink: pal.hot })
+            }
+        } else if i < s.own.len() {
+            let n = s.own[i].pts.len()
+            for q in 1..std.num.max<u64>(n, 1) {
+                let a = P { x: PAD_W * 0.5 + s.own[i].pts[q - 1].x * 66.0, y: floor + s.own[i].pts[q - 1].y * 66.0 }
+                let b = P { x: PAD_W * 0.5 + s.own[i].pts[q].x * 66.0, y: floor + s.own[i].pts[q].y * 66.0 }
+                segs.push(Seg { a, c: P.lerp(a, b, 0.5), b, w: 1.0 + 7.0 * Prof.Horn.at((q.to_f32() - 0.5) / n.to_f32()), ink: pal.ink })
+            }
+        }
+        paint(mut v, segs, ui.Size { w: PAD_W, h: PAD_H })
+    }
 }
 
 /// A number that can be typed, or stepped with the buttons beside it.
@@ -747,6 +973,7 @@ priv fn dial(s: State, mut v: ui.View<Msg>, pal: Palette, which: Num, name: str,
 
 /// `x` with one decimal.
 pub fn tenth(x: f32) -> str {
+    if x < 0.0 { return "-${tenth(0.0 - x)}" }
     let n = std.f32.round(x * 10.0).to_u64()
     if n % 10 == 0 { "${n / 10}" } else { "${n / 10}.${n % 10}" }
 }
@@ -786,6 +1013,39 @@ priv fn tattoo_tab(s: State, mut v: ui.View<Msg>, pal: Palette, theme: ui.tokens
         let hint = v.style(ui.Style { color: .Some(pal.soft), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
         v.text_box("ask", "Ask your artist for these two limits.", .Fill, .Hug, hint)
     }
+    heading(mut v, pal, "On your body")
+    if !s.photo.here() {
+        v.row("photo", ui.Box {}) { mut v => act(mut v, pal, "open", "Choose your photo", false, .Want(.Photo)) }
+        let hint = v.style(ui.Style { color: .Some(pal.soft), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+        v.text_box("private", "It stays on this Mac.", .Fill, .Hug, hint)
+    } else {
+        v.row("hands", ui.Box { gap: 8.0 }) { mut v =>
+            act(mut v, pal, "line", "Draw the muscle", s.hand is .Line, .PickHand(.Line))
+            act(mut v, pal, "move", "Move photo", s.hand is .Photo, .PickHand(.Photo))
+        }
+        dial(s, mut v, pal, .Zoom, "Photo size", "%")
+        dial(s, mut v, pal, .Spin, "Photo turn", "\u{b0}")
+        dial(s, mut v, pal, .Round, "Wrap round limb", "%")
+        v.row("photo", ui.Box { gap: 8.0 }) { mut v =>
+            if s.lay.way.pts.len() > 1 { act(mut v, pal, "flat", "Straighten", false, .LieFlat) }
+            act(mut v, pal, "drop", "Remove photo", false, .DropPhoto)
+        }
+    }
+    heading(mut v, pal, "Take it with you")
+    let paper: u64 = if s.print.paper is .A4 { 0 } else { 1 }
+    v.row("how", ui.Box { gap: 8.0 }) { mut v =>
+        ui.kit.segments(mut v, "paper", ["A4", "Letter"], paper, 116.0, theme) { i => Msg.PickPaper(i) }
+        ui.kit.segments(mut v, "filled", ["Outline", "Filled"], if s.print.filled { 1 } else { 0 }, 132.0, theme) { i => Msg.Filled(i) }
+    }
+    ui.kit.checkbox(mut v, "flip", "Flip for face-down transfer paper", if s.print.flip { .Checked } else { .Unchecked }, .Flip, theme)
+    let (wide, tall) = s.art.true_size(s.fit.tall)
+    let cut = cut_pages(wide, tall, s.print.paper)
+    let pages = cut.across * cut.down
+    v.row("print", ui.Box {}) { mut v => act(mut v, pal, "stencil", if pages == 1 { "Save stencil, 1 page" } else { "Save stencil, $pages pages" }, false, .Want(.Stencil)) }
+    v.row("share", ui.Box { gap: 8.0 }) { mut v =>
+        act(mut v, pal, "picture", "Save picture", false, .Want(.Picture))
+        if s.reel is .Some(r) { act(mut v, pal, "clip", "Clip ${r.at * 100 / r.total}%", false, .Tick) } else { act(mut v, pal, "clip", "Save clip", false, .Want(.Clip)) }
+    }
 }
 
 /// A titled row of picture buttons.
@@ -824,7 +1084,7 @@ priv fn act(mut v: ui.View<Msg>, pal: Palette, key: str, label: str, loud: bool,
     let st = v.style(ui.Style {
         bg: .Some(if loud { pal.ink } else { ui.Color.mix_srgb(pal.panel, pal.ink, 0.07) })
         hover_bg: .Some(if loud { pal.hot } else { ui.Color.mix_srgb(pal.panel, pal.ink, 0.15) })
-        color: .Some(if loud { pal.bg } else { pal.text })
+        color: .Some(if loud { pal.panel } else { pal.text })
         radius: 3.0
         font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
         pad: ui.Insets.xy(10.0, 8.0)

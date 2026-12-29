@@ -2,7 +2,9 @@
 
 A cyber-sigilism tattoo generator you can draw with: a native Mac app written in [Blood](https://github.com/anomalyco/blood) with its `ui` library. Whatever you make is fused into one body with one smooth outline.
 
-![Drawing a sigil in the app](docs/app.png)
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/wing-dark.svg"><img alt="An angel wing" src="docs/wing-light.svg" width="680"></picture></p>
+
+![A wing in the app](docs/app.png)
 
 <p align="center">
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/link-dark.svg"><img alt="Link" src="docs/link-light.svg" width="120"></picture>
@@ -40,13 +42,25 @@ Every button shows the stroke it makes, and the spines follow the sliders. **Siz
 
 **Mirror** copies every stroke across one axis or two. **Turn** repeats it 3 to 8 times round the centre. They combine.
 
-Start from a form (Link, Spine, Mask, Heart, Tendril, Halo) and draw over it, or press **Clear** for an empty stage. **Flow** sets how far joints web together. **Line** is Solid, Outline or Liquid (moving metal).
+Start from a form (Link, Spine, Mask, Heart, Tendril, Halo, Wing) and draw over it, or press **Clear** for an empty stage. **Flow** sets how far joints web together. **Line** is Solid, Outline or Liquid (moving metal).
 
-![Liquid metal](docs/liquid.png)
+<p align="center"><img alt="A sigil growing" src="docs/growing.gif" width="420"></p>
 
 **Bind an intention** turns a wish into a sigil: vowels and repeats are struck out, the other letters are traced across a wheel, and the trace grows. Keep it, or burn it.
 
-## Check it as a tattoo
+**Your own thorns** (Style tab): draw one from the root up, and every spine and form grows it in place of the built-in ones. They are kept in `~/Library/Application Support/Sigil`.
+
+**Skin tone** (Style tab): the ten tones of the [Monk Skin Tone scale](https://skintone.google), all shown the same size. **Random tone** deals all ten before any repeats, and the app opens on a random one, so none is the default.
+
+## Take it to the body
+
+**On your own photo** (Tattoo tab): choose a photo and the art is inked into it, so the skin's light and texture show through. Draw a line down the muscle and the art lies along it; **Wrap round limb** curves it away at the sides. You can keep drawing on it there. The photo never leaves your Mac, and only ends up in a picture or clip if you save one.
+
+**Stencil:** a PDF at true size, split across A4 or Letter pages with marks to line them up and a 5 cm ruler to check the print. It can be outlined, filled or flipped. It always prints flat, without the bend from the photo.
+
+**Picture and clip:** a PNG of the stage, or a 1080 × 1350 video of the piece growing stroke by stroke.
+
+### Will it hold?
 
 The **Tattoo** tab takes the height on the body in centimetres and marks lines too thin to hold and gaps that could close as ink spreads. **Fix them** thickens the lines and fills the gaps; undo brings the old design back.
 
@@ -58,18 +72,25 @@ The limits start at 0.5 mm lines and 1 mm gaps. Those are only starting points: 
 |---|---|
 | R / M / P | reroll / mutate / replay the growth |
 | B / Esc | enter / leave the ritual |
-| ⌘Z / ⌘S | undo / save an SVG to `exports/` |
+| ⌘Z / ⌘S | undo / save an SVG |
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/divider-dark.svg"><img alt="" src="docs/divider-light.svg" width="760"></picture></p>
 
 ## Code
 
-`geo` blades and symmetry · `forms` presets · `grow` tools, and what spines grow · `board` the live picture · `samples` the pictures on the buttons · `check` the tattoo check · `wordmark` the title and rule · `flesh` one closed contour, for SVG · `ink` skins and metal · `fire` fluid and particles · `ritual`, `rite` the ritual · `app` state and screens · `main` the frame loop · `svg` export · `bench` timing
+| Folder | Holds |
+|---|---|
+| `src/art` | the art itself: `geo` blades and symmetry, `forms`, `grow` tools and spines, `flesh` one closed contour, `check` the tattoo check, `lay` placing on a body, `own` drawn thorns, `wordmark` |
+| `src/live` | what moves on screen: `board` the tiles, `ink` skins and metal, `photo`, `fire` |
+| `src/save` | files: `svg`, `stencil`, `reel`, and `mac` for the calls into macOS |
+| `src/app` | state and screens: `app`, `samples` on the buttons, `ritual` and `rite`, `main`, `bench` |
+| `src/mac` | the Objective-C those calls reach: photos, PNG and video |
+| `tests`, `scripts`, `docs` | tests, offscreen renders, and the pictures on this page |
 
 ## Speed
 
 - Events only record what changed. The art is worked on once per screen refresh, and not at all when nothing moves.
-- The stage is cut into tiles (`board.blood`). A tile is poured again only when the blades that reach it change, and a stroke in hand is poured over a kept copy of everything before it.
+- The stage is cut into tiles (`src/live/board.blood`). A tile is poured again only when the blades that reach it change, and a stroke in hand is poured over a kept copy of everything before it.
 - A longer line only changes near its tip, so most of a stroke stays as it was.
 - Pixels are computed here and sent as textures, one per tile, so the interface stays small however dense the art is.
 - The app asks macOS for user-interactive priority, so other work on the machine does not make the pen lag.
