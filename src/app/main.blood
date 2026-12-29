@@ -98,7 +98,11 @@ priv fn opened(o: Opts) -> State {
     }
     s.tab = o.tab
     s.fit.tall = o.tall
-    if o.at == "grown" {
+    if o.at == "crack" {
+        s.grown = 1.0
+        let off = on(mut s, if o.mend { .Mutate } else { .Reroll }, ui.Cmds.new<Msg>())
+        let _ = off.len()
+    } else if o.at == "grown" {
         s.grown = 1.0
         if o.mend { let off = on(mut s, .Mend, ui.Cmds.new<Msg>()); let _ = off.len() }
     } else if !o.at.is_empty() {
@@ -121,6 +125,7 @@ pub fn main() -> u8 {
         hurry()
         let o = read_opts(std.os.args())
         if o.at == "bench" { std.sys.Stdio.eprintln(bench_drawing(4, [o.line])); return 0u8 }
+        if o.at == "bench-crack" { std.sys.Stdio.eprintln(bench_crack()); return 0u8 }
         if o.at == "bench-long" { std.sys.Stdio.eprintln(bench_drawing(24, [o.line])); return 0u8 }
         if o.at == "wordmark" || o.at == "divider" || o.at == "mark" {
             // Ornaments with no ground, for logos and pages.

@@ -143,6 +143,8 @@ pub struct State {
     grow_w: f32 = 0.0
     /// Which skin and form the tiles were last painted for.
     tiled: u64 = 0
+    /// The body breaking its way from the last art to this one.
+    crack: Option<Crack> = Option.None
     grown: f32 = 1.0
     speed: f32 = 0.45
     clock: f32 = 0.0
@@ -198,6 +200,7 @@ pub fn home_sym(f: Form) -> u64 {
 
 /// Makes the art again from what it is made of.
 pub fn State.rebuild(mut s: State) {
+    s.crack = .None
     s.art = build_with(s.cfg, s.word, s.marks, s.own)
     s.base = .None
     s.whole = .None
@@ -230,6 +233,10 @@ priv fn State.sketch(mut s: State, live: bool) {
 pub fn State.frame(mut s: State, dt: f32) {
     s.clock += dt
     if s.grown < 1.0 { s.grown = std.f32.min(s.grown + dt * s.speed, 1.0); s.repaint = true }
+    if (move std.mem.replace(mut s.crack, .None)) is .Some(c) {
+        c.t += dt
+        if c.done() { s.repaint = true } else { s.crack = .Some(move c) }
+    }
     s.note_left = std.f32.max(s.note_left - dt, 0.0)
     s.rite.step(dt)
     if s.fresh && s.hand is .Draw {
@@ -265,7 +272,7 @@ pub fn State.deal(mut s: State) {
 }
 
 /// Whether the art is waiting to be checked.
-priv fn State.checking(s: State) -> bool { s.tab is .Tattoo && s.report is .None && s.pen.is_empty() && !s.fresh && s.rite.phase is .Off }
+priv fn State.checking(s: State) -> bool { s.tab is .Tattoo && s.report is .None && s.crack is .None && s.pen.is_empty() && !s.fresh && s.rite.phase is .Off }
 
 /// Whether the hand has done enough to count.
 priv fn State.drawn(s: State) -> bool {
@@ -281,6 +288,16 @@ pub fn copy_marks(marks: Vec<Mark>) -> Vec<Mark> {
 priv fn State.keep_past(mut s: State) {
     if s.past.len() >= 60 { let _ = try s.past.remove(0) }
     s.past.push(Snap { cfg: s.cfg, word: s.word.clone(), marks: copy_marks(s.marks), art: s.art.twin(), own: copy_thorns(s.own), lay: s.lay.twin() })
+}
+
+/// Makes the art again and breaks the old one into its shape. A second change part way starts from
+/// however the body stands.
+pub fn State.break_into(mut s: State) {
+    let old = if s.crack is .Some(c) { c.pose() } else { s.art.twin() }
+    if s.grown < 1.0 && s.crack is .None { s.regrow(); return }
+    s.rebuild()
+    s.grown = 1.0
+    s.crack = .Some(Crack.new(old, s.art, scramble(s.cfg.seed ^ s.cfg.detail)))
 }
 
 /// Rebuilds and draws the whole sigil on again.
@@ -301,7 +318,7 @@ pub fn State.slider(s: State, which: u64) -> f32 {
 
 /// Whether another frame is due without waiting for an event.
 pub fn State.moving(s: State) -> bool {
-    s.grown < 1.0 || s.fresh || s.repaint || s.note_left > 0.0 || s.checking() || s.reel is .Some(_) || !(s.rite.phase is .Off)
+    s.grown < 1.0 || s.fresh || s.repaint || s.note_left > 0.0 || s.checking() || s.crack is .Some(_) || s.reel is .Some(_) || !(s.rite.phase is .Off)
 }
 
 /// Brings the pictures up to date for a window of `vp` points at `z` pixels each.
@@ -319,6 +336,14 @@ pub fn State.picture(mut s: State, vp: ui.Size, z: u64) needs { std.tasks.Tasks 
             if mark != s.laid_for { s.laid = s.art.laid(s.lay); s.laid_for = mark }
         }
         let settled = if s.base is .Some(n) { n.blades } else { s.art.bounds.len() }
+        if s.crack is .Some(c) {
+            let body = c.pose()
+            if s.lay.on() { body = body.laid(s.lay) }
+            s.laid_for = 0
+            s.board.update(body, s.cfg.flow * c.slack(), body.bounds.len(), Look { line: s.line, pal: s.inks(), clock: s.clock }, s.repaint, s.rite.fire)
+            s.repaint = false
+            return
+        }
         let shown = if s.lay.on() { s.laid } else { s.art }
         s.board.update(shown, s.cfg.flow, settled, Look { line: s.line, pal: s.inks(), grown: s.grown, clock: s.clock }, s.repaint, s.rite.fire)
         s.repaint = false
@@ -480,7 +505,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.word = []
             s.cfg.form = FORMS[i]
             s.cfg.sym = home_sym(FORMS[i])
-            s.regrow()
+            s.break_into()
         }
         .Slide { which, to } => {
             if s.held != which { s.keep_past(); s.held = which }
@@ -512,18 +537,17 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.keep_past()
             s.cfg.seed = scramble(s.cfg.seed) % 1000000
             s.cfg.detail = scramble(s.cfg.detail ^ 9) % 1000000
-            s.regrow()
+            s.break_into()
         }
         .Mutate => {
             s.keep_past()
             s.cfg.detail = scramble(s.cfg.detail) % 1000000
-            s.rebuild()
-            s.grown = 0.35
-            s.speed = 0.7
+            s.break_into()
         }
         .Replay => s.regrow()
         .Undo => if !s.past.is_empty() {
             let last = s.past.len() - 1
+            s.crack = .None
             s.cfg = s.past[last].cfg
             s.word = s.past[last].word.clone()
             s.marks = copy_marks(s.past[last].marks)
@@ -560,6 +584,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .OwnClear => { s.keep_past(); s.own = thorns_from(""); s.own_changed() }
         .PenDown(q) => {
             let p = if s.hand is .Draw && s.lay.on() { s.lay.lift(q) } else { q }
+            if s.crack is .Some(_) { s.crack = .None; s.repaint = true }
             if !(s.hand is .Draw) { s.pen = [p] } else if s.tool is .Erase {
                 if mark_at(s.marks, p, s.cfg.sym) is .Some(i) {
                     s.keep_past()

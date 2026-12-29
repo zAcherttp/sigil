@@ -1,0 +1,69 @@
+/// The change from one sigil to the next.
+namespace sigil
+
+test "a broken body starts as the old art and sets into the new" {
+    let a = build(Cfg { form: .Link, seed: 7, detail: 7 }, [], [])
+    let b = build(Cfg { form: .Wing, seed: 9, detail: 9 }, [], [])
+    let c = Crack.new(a, b, 5)
+    let (lo, hi) = c.pose().frame()
+    let (alo, ahi) = a.frame()
+    assert P.dist(lo, alo) < 0.03 && P.dist(hi, ahi) < 0.03
+    c.t = CRACK_TIME
+    assert c.done()
+    let last = c.pose()
+    let (elo, ehi) = last.frame()
+    let (blo, bhi) = b.frame()
+    assert P.dist(elo, blo) < 0.03 && P.dist(ehi, bhi) < 0.03
+    // Everything the old art had left over is gone, and every tear has closed.
+    assert last.bounds.len() == b.bounds.len() && last.cut_bounds.is_empty()
+}
+
+test "it moves in snaps: some frames barely move, some leap" {
+    let a = build(Cfg { form: .Link, seed: 7, detail: 7 }, [], [])
+    let b = build(Cfg { form: .Link, seed: 8, detail: 8 }, [], [])
+    let c = Crack.new(a, b, 5)
+    let most: f32 = 0.0
+    let least: f32 = 99.0
+    let was = c.limbs[0].gone(1, 0.0)
+    for i in 1..90u64 {
+        let now = c.limbs[0].gone(1, i.to_f32() / 60.0)
+        most = std.f32.max(most, std.f32.abs(now - was))
+        least = std.f32.min(least, std.f32.abs(now - was))
+        was = now
+    }
+    assert most > 0.25 && least < 0.001
+}
+
+test "what did not change holds still, and nothing is ever lost on the way" {
+    let cfg = Cfg { form: .Spine, seed: 7, detail: 7, sym: 11 }
+    let a = build(cfg, [], [])
+    let c = Crack.new(a, build(Cfg { detail: 8, ..cfg }, [], []), 5)
+    let still: u64 = 0
+    for l in c.limbs { if l.still { still += 1 } }
+    assert still > 5 && still < c.limbs.len()
+    for i in 0..98u64 {
+        c.t = i.to_f32() / 60.0
+        let d = c.pose()
+        assert d.bounds.len() > still
+        for n in d.nodes { assert std.f32.abs(n.x) < 3.0 && std.f32.abs(n.y) < 3.0 && n.r >= 0.0 && n.r < 0.3 }
+    }
+}
+
+test "rerolling again, undoing or drawing part way leaves no broken bones" {
+    provide { std.tasks.PoolTasks } {
+        let s = State.open(Cfg { seed: 7 })
+        s.grown = 1.0
+        for step in 0..3u64 {
+            let _ = on(mut s, .Reroll, ui.Cmds.new<Msg>())
+            assert s.crack is .Some(_) && s.moving()
+            for _ in 0..30u64 { s.frame(FRAME); s.picture(ui.Size { w: 1180.0, h: 870.0 }, 2) }
+            match step {
+                0 => { let _ = on(mut s, .Mutate, ui.Cmds.new<Msg>()); assert s.crack is .Some(_) }
+                1 => { let _ = on(mut s, .Undo, ui.Cmds.new<Msg>()); assert s.crack is .None }
+                _ => { let _ = on(mut s, .PenDown(P { x: 0.0, y: 0.0 }), ui.Cmds.new<Msg>()); assert s.crack is .None; let _ = on(mut s, .PenDrop, ui.Cmds.new<Msg>()) }
+            }
+            for _ in 0..110u64 { s.frame(FRAME); s.picture(ui.Size { w: 1180.0, h: 870.0 }, 2) }
+            assert s.crack is .None && !s.moving()
+        }
+    }
+}

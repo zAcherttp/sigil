@@ -70,7 +70,7 @@ The limits start at 0.5 mm lines and 1 mm gaps. Those are only starting points: 
 
 | Key | Does |
 |---|---|
-| R / M / P | reroll / mutate / replay the growth |
+| R / M / P | break the bones into a new design / a new version of this one / replay the growth |
 | B / Esc | enter / leave the ritual |
 | ⌘Z / ⌘S | undo / save an SVG |
 
@@ -81,7 +81,7 @@ The limits start at 0.5 mm lines and 1 mm gaps. Those are only starting points: 
 | Folder | Holds |
 |---|---|
 | `src/art` | the art itself: `geo` blades and symmetry, `forms`, `grow` tools and spines, `flesh` one closed contour, `check` the tattoo check, `lay` placing on a body, `own` drawn thorns, `wordmark` |
-| `src/live` | what moves on screen: `board` the tiles, `ink` skins and metal, `photo`, `fire` |
+| `src/live` | what moves on screen: `board` the tiles, `ink` skins and metal, `crack` how one design breaks into the next, `photo`, `fire` |
 | `src/save` | files: `svg`, `stencil`, `reel`, and `mac` for the calls into macOS |
 | `src/app` | state and screens: `app`, `samples` on the buttons, `ritual` and `rite`, `main`, `bench` |
 | `src/mac` | the Objective-C those calls reach: photos, PNG and video |

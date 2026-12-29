@@ -72,3 +72,26 @@ pub fn bench_drawing(strokes: u64, lines: [Line]) -> str needs { std.tasks.Tasks
     }
     out
 }
+
+/// Times every frame of the change from one sigil to the next.
+pub fn bench_crack() -> str needs { std.tasks.Tasks } {
+    let out = ""
+    for form in [Form.Link, Form.Spine, Form.Halo, Form.Wing] {
+        let s = State.open(Cfg { form, seed: 7, sym: home_sym(form) })
+        s.grown = 1.0
+        s.line = .Liquid
+        let vp = ui.Size { w: 1180.0, h: 870.0 }
+        s.picture(vp, 2)
+        let _ = on(mut s, .Reroll, ui.Cmds.new<Msg>())
+        let ms: Vec<f32> = []
+        while s.crack is .Some(_) {
+            let from = std.perf.now_ns()
+            s.frame(0.0166667)
+            s.picture(vp, 2)
+            ms.push((std.perf.now_ns() - from).to_f32() / 1000000.0)
+        }
+        ms.sort()
+        out.push("${FORM_NAMES[form_ix(form)]}: ${ms.len()} frames, median ${two(ms[ms.len() / 2])} ms, slowest ${two(ms[ms.len() - 1])} ms\n")
+    }
+    out
+}
