@@ -21,6 +21,7 @@ const SKIN_NAMES: [str; 5] = ["Skin", "Paper", "Void", "Lilac", "Blood"]
 pub enum Msg {
     Tick
     PickTab(u64)
+    NextBreak
     /// Words typed into number box `which`, or one of its buttons.
     Type { which: Num, text: str }
     Step { which: Num, up: bool }
@@ -36,6 +37,7 @@ pub enum Msg {
     PickPaper(u64)
     Flip
     Filled(u64)
+    PickSlot(u64)
     OwnDown { pad: u64, p: P }
     OwnMove(P)
     OwnUp
@@ -66,8 +68,8 @@ pub enum Msg {
 }
 
 @derive(Copy, Eq)
-pub enum Tab { Design, Style, Tattoo }
-const TABS: [Tab; 3] = [.Design, .Style, .Tattoo]
+pub enum Tab { Design, Atoms, Style, Tattoo }
+const TABS: [Tab; 4] = [.Design, .Atoms, .Style, .Tattoo]
 
 /// The numbers that can be typed: the pen's size in percent, the tattoo's height in centimetres, and
 /// the artist's two limits in millimetres.
@@ -109,7 +111,7 @@ struct Snap { cfg: Cfg, word: Vec<Glyph>, marks: Vec<Mark>, art: Design, own: Ve
 
 /// What a button asks of the world outside the window.
 @derive(Copy, Eq)
-pub enum Ask { Nothing, Svg, Picture, Stencil, Clip, Photo, Thorns }
+pub enum Ask { Nothing, Svg, Picture, Stencil, Clip, Photo, Demo, Thorns }
 
 pub struct State {
     cfg: Cfg
@@ -145,6 +147,8 @@ pub struct State {
     tiled: u64 = 0
     /// The body breaking its way from the last art to this one.
     crack: Option<Crack> = Option.None
+    /// Which of `BREAKS` it breaks by.
+    way: u64 = 0
     grown: f32 = 1.0
     speed: f32 = 0.45
     clock: f32 = 0.0
@@ -167,6 +171,8 @@ pub struct State {
     own: Vec<Thorn> = []
     /// The pad being drawn on, and the line so far.
     pad: u64 = 99
+    /// The slot on the big pad.
+    slot: u64 = 0
     pad_line: Vec<P> = []
     reel: Option<Reel> = Option.None
     /// The number box being typed in, and what it says so far.
@@ -297,7 +303,9 @@ pub fn State.break_into(mut s: State) {
     if s.grown < 1.0 && s.crack is .None { s.regrow(); return }
     s.rebuild()
     s.grown = 1.0
-    s.crack = .Some(Crack.new(old, s.art, scramble(s.cfg.seed ^ s.cfg.detail)))
+    let c = Crack.new(old, s.art, scramble(s.cfg.seed ^ s.cfg.detail))
+    c.way = BREAKS[s.way]
+    s.crack = .Some(move c)
 }
 
 /// Rebuilds and draws the whole sigil on again.
@@ -476,6 +484,11 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
     if !(msg is .Tick || msg is .Type { .. }) { s.typing = .None }
     match move msg {
         .PickTab(i) => s.tab = TABS[i]
+        .NextBreak => {
+            s.way = (s.way + 1) % BREAKS.len()
+            s.say("${s.way}: ${BREAK_NAMES[s.way]}. R breaks it again, C goes to the next.")
+            let _ = on(mut s, .Reroll, ui.Cmds.new<Msg>())
+        }
         .Type { which, text } => {
             // Half-typed or out of range numbers wait until they make sense.
             let x = (std.num.parse_f64(text) ?? -9999.0).to_f32()
@@ -527,7 +540,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.tool = .Spine
             s.grower = GROWERS[i]
             // Nothing of yours yet: go to where it is drawn.
-            if s.grower is .Atoms && !s.has_own() { s.tab = .Style }
+            if s.grower is .Atoms && !s.has_own() { s.tab = .Atoms }
         }
         .Clear => {
             s.keep_past()
@@ -574,6 +587,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .PickPaper(i) => s.print.paper = if i == 0 { .A4 } else { .Letter }
         .Flip => s.print.flip = !s.print.flip
         .Filled(i) => s.print.filled = i == 1
+        .PickSlot(i) => s.slot = std.num.min<u64>(i, PADS - 1)
         .OwnDown { pad, p } => { s.pad = pad; s.pad_line = [p] }
         .OwnMove(p) => if s.pad < PADS && P.dist(s.pad_line[s.pad_line.len() - 1], p) > 0.02 { s.pad_line.push(p) }
         .OwnUp => if s.pad < PADS {
@@ -584,11 +598,12 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 s.tool = .Spine
                 s.grower = .Atoms
                 s.own_changed()
-            }
+                s.say("Atom ${s.pad + 1} saved. Now draw a line here and it grows along it.")
+            } else { s.say("Too short to keep. Draw it a little longer.") }
             s.pad = 99
             s.pad_line = []
         }
-        .OwnClear => { s.keep_past(); s.own = thorns_from(""); s.own_changed() }
+        .OwnClear => { s.keep_past(); s.own[s.slot] = Thorn {}; s.own_changed() }
         .PenDown(q) => {
             let p = if s.hand is .Draw && s.lay.on() { s.lay.lift(q) } else { q }
             if s.crack is .Some(_) { s.crack = .None; s.repaint = true }
@@ -696,6 +711,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     for i in 0..6u64 { v.key(.Char { ch: '1' + i.to_u32() }, ui.Mods {}, .PickTool(i)) }
     v.key(.Char { ch: 'r' }, ui.Mods {}, .Reroll)
     v.key(.Char { ch: 'm' }, ui.Mods {}, .Mutate)
+    v.key(.Char { ch: 'c' }, ui.Mods {}, .NextBreak)
     v.key(.Char { ch: 'p' }, ui.Mods {}, .Replay)
     v.key(.Char { ch: 'b' }, ui.Mods {}, .Rite)
     v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo)
@@ -841,10 +857,11 @@ priv fn panel(s: State, mut v: ui.View<Msg>, pal: Palette, theme: ui.tokens.Them
             s.title.show(mut v)
         }
         let tab_ix: u64 = 0
-        for i in 0..3u64 { if TABS[i] == s.tab { tab_ix = i } }
-        ui.kit.segments(mut v, "tabs", ["Design", "Style", "Tattoo"], tab_ix, FIELD_W, theme) { i => Msg.PickTab(i) }
+        for i in 0..4u64 { if TABS[i] == s.tab { tab_ix = i } }
+        ui.kit.segments(mut v, "tabs", ["Design", "Atoms", "Style", "Tattoo"], tab_ix, FIELD_W, theme) { i => Msg.PickTab(i) }
         match s.tab {
             .Design => design_tab(s, mut v, pal, theme)
+            .Atoms => atoms_tab(s, mut v, pal)
             .Style => style_tab(s, mut v, pal, theme)
             .Tattoo => tattoo_tab(s, mut v, pal, theme)
         }
@@ -901,11 +918,6 @@ priv fn style_tab(s: State, mut v: ui.View<Msg>, pal: Palette, theme: ui.tokens.
         choices(s, mut v, pal, "Ground", AT_SKIN, SKIN_NAMES, skin_ix) { i => Msg.PickSkin(i) }
     tones(s, mut v, pal)
 
-    heading(mut v, pal, "Your atoms")
-    let line = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-    v.text_box("own_how", "Draw one small shape, from the root up. Yours grows only that, and every other brush uses it for its thorns.", .Fill, .Hug, line)
-    v.row("pads", ui.Box { gap: 8.0 }) { mut v => for i in 0..PADS { pad(s, mut v, pal, i) } }
-    if s.has_own() { v.row("own_acts", ui.Box {}) { mut v => act(mut v, pal, "own_clear", "Clear your atoms", false, .OwnClear) } }
 }
 
 /// Ten squares of one size, one for each skin tone, and a button that picks for you.
@@ -933,43 +945,80 @@ priv fn tones(s: State, mut v: ui.View<Msg>, pal: Palette) {
     }
 }
 
-const PAD_W: f32 = 80.0
-const PAD_H: f32 = 96.0
+const PAD_H: f32 = 250.0
 
-/// A pad to draw one thorn on: its root on the floor, its tip anywhere above.
-priv fn pad(s: State, mut v: ui.View<Msg>, pal: Palette, i: u64) {
-    let box = v.style(ui.Style {
+/// Where atoms are made: one big pad, and the three slots they are kept in.
+priv fn atoms_tab(s: State, mut v: ui.View<Msg>, pal: Palette) {
+    let line = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let have = s.slot < s.own.len() && !s.own[s.slot].pts.is_empty()
+    v.text_box("how", if have { "Atom ${s.slot + 1} is saved. Draw over it to replace it." } else { "Draw one small shape, up from the red line. It saves when you lift." }, .Fill, .Hug, line)
+    pad(s, mut v, pal)
+    v.row("slots", ui.Box { gap: 8.0 }) { mut v => for i in 0..PADS { slot(s, mut v, pal, i) } }
+    if have { v.row("own_acts", ui.Box {}) { mut v => act(mut v, pal, "own_clear", "Clear atom ${s.slot + 1}", false, .OwnClear) } }
+    heading(mut v, pal, "Then draw with it")
+    v.text_box("next", "Choose Yours below and draw a line on the stage. With several atoms saved, they take turns.", .Fill, .Hug, line)
+}
+
+/// Atom `i` as strokes: its root at `foot`, `size` points long.
+priv fn atom_segs(s: State, i: u64, foot: P, size: f32, ink: ui.Color, mut segs: Vec<Seg>) {
+    if i >= s.own.len() { return }
+    let n = s.own[i].pts.len()
+    for q in 1..std.num.max<u64>(n, 1) {
+        let a = P { x: foot.x + s.own[i].pts[q - 1].x * size, y: foot.y + s.own[i].pts[q - 1].y * size }
+        let b = P { x: foot.x + s.own[i].pts[q].x * size, y: foot.y + s.own[i].pts[q].y * size }
+        segs.push(Seg { a, c: P.lerp(a, b, 0.5), b, w: 1.0 + size * 0.10 * Prof.Horn.at((q.to_f32() - 0.5) / n.to_f32()), ink })
+    }
+}
+
+priv fn pad_style(pal: Palette, on: bool) -> ui.Style {
+    ui.Style {
         bg: .Some(ui.Color.mix_srgb(pal.panel, pal.ink, 0.04)), radius: 4.0, clip_children: true
-        border_w: 1.0, border: .Some(ui.Color.mix_srgb(pal.panel, pal.ink, 0.22)), hover_border: .Some(pal.ink)
-    })
-    v.stack("pad$i", ui.Box { w: .Fixed { pt: PAD_W }, h: .Fixed { pt: PAD_H }, style: box }) { mut v =>
+        border_w: if on { 2.0 } else { 1.0 }, border: .Some(if on { pal.hot } else { ui.Color.mix_srgb(pal.panel, pal.ink, 0.22) }), hover_border: .Some(pal.ink)
+    }
+}
+
+/// The big pad: the root stands on the red line, the tip can go anywhere.
+priv fn pad(s: State, mut v: ui.View<Msg>, pal: Palette) {
+    let box = v.style(pad_style(pal, false))
+    v.stack("pad", ui.Box { w: .Fixed { pt: FIELD_W }, h: .Fixed { pt: PAD_H }, style: box }) { mut v =>
         v.on_drag { ev =>
             let p = P { x: (ev.x - ev.rect.x) / PAD_H, y: (ev.y - ev.rect.y) / PAD_H }
             match ev.kind {
-                .Start => .Some(Msg.OwnDown { pad: i, p })
+                .Start => .Some(Msg.OwnDown { pad: s.slot, p })
                 .Move => .Some(Msg.OwnMove(p))
                 .End | .Cancel => .Some(Msg.OwnUp)
             }
         }
-        v.describe_label("Atom ${i + 1}")
+        v.describe_label("Atom pad")
         let segs: Vec<Seg> = []
-        let floor = PAD_H - 14.0
-        segs.push(Seg { a: P { x: 8.0, y: floor }, c: P { x: 8.0, y: floor }, b: P { x: PAD_W - 8.0, y: floor }, w: 3.0, ink: pal.ink, flat: true })
-        if s.pad == i {
+        let floor = PAD_H - 28.0
+        segs.push(Seg { a: P { x: 28.0, y: floor }, c: P { x: 28.0, y: floor }, b: P { x: FIELD_W - 28.0, y: floor }, w: 2.0, ink: pal.ink, flat: true })
+        if s.pad < PADS {
             for q in 1..s.pad_line.len() {
                 let a = P { x: s.pad_line[q - 1].x * PAD_H, y: s.pad_line[q - 1].y * PAD_H }
                 let b = P { x: s.pad_line[q].x * PAD_H, y: s.pad_line[q].y * PAD_H }
-                segs.push(Seg { a, c: P.lerp(a, b, 0.5), b, w: 2.5, ink: pal.hot })
+                segs.push(Seg { a, c: P.lerp(a, b, 0.5), b, w: 4.0, ink: pal.hot })
             }
-        } else if i < s.own.len() {
-            let n = s.own[i].pts.len()
-            for q in 1..std.num.max<u64>(n, 1) {
-                let a = P { x: PAD_W * 0.5 + s.own[i].pts[q - 1].x * 66.0, y: floor + s.own[i].pts[q - 1].y * 66.0 }
-                let b = P { x: PAD_W * 0.5 + s.own[i].pts[q].x * 66.0, y: floor + s.own[i].pts[q].y * 66.0 }
-                segs.push(Seg { a, c: P.lerp(a, b, 0.5), b, w: 1.0 + 7.0 * Prof.Horn.at((q.to_f32() - 0.5) / n.to_f32()), ink: pal.ink })
-            }
+        } else { atom_segs(s, s.slot, P { x: FIELD_W * 0.5, y: floor }, 168.0, pal.ink, mut segs) }
+        paint(mut v, segs, ui.Size { w: FIELD_W, h: PAD_H })
+    }
+}
+
+/// One of the places an atom is kept.
+priv fn slot(s: State, mut v: ui.View<Msg>, pal: Palette, i: u64) {
+    let box = v.style(pad_style(pal, i == s.slot))
+    let word = v.style(ui.Style { color: .Some(if i == s.slot { pal.text } else { pal.soft }), font: ui.Font.aligned(10.5, ui.FACE_REGULAR, .Center) })
+    let full = i < s.own.len() && !s.own[i].pts.is_empty()
+    v.col("slot$i", ui.Box { w: .Fixed { pt: 80.0 }, gap: 4.0 }) { mut v =>
+        v.on_click(.PickSlot(i))
+        v.describe_label("Atom ${i + 1}")
+        v.stack("pic", ui.Box { w: .Fixed { pt: 80.0 }, h: .Fixed { pt: 64.0 }, style: box }) { mut v =>
+            let segs: Vec<Seg> = []
+            segs.push(Seg { a: P { x: 14.0, y: 54.0 }, c: P { x: 14.0, y: 54.0 }, b: P { x: 66.0, y: 54.0 }, w: 1.0, ink: pal.ink, flat: true })
+            atom_segs(s, i, P { x: 40.0, y: 54.0 }, 44.0, pal.ink, mut segs)
+            paint(mut v, segs, ui.Size { w: 80.0, h: 64.0 })
         }
-        paint(mut v, segs, ui.Size { w: PAD_W, h: PAD_H })
+        v.text_box("name", if full { "Atom ${i + 1}" } else { "Empty" }, .Fill, .Hug, word)
     }
 }
 
@@ -1049,8 +1098,9 @@ priv fn tattoo_tab(s: State, mut v: ui.View<Msg>, pal: Palette, theme: ui.tokens
     heading(mut v, pal, "On your body")
     if !s.photo.here() {
         v.row("photo", ui.Box {}) { mut v => act(mut v, pal, "open", "Choose your photo", false, .Want(.Photo)) }
+        v.row("demo", ui.Box {}) { mut v => act(mut v, pal, "demo", "Use the demo arm", false, .Want(.Demo)) }
         let hint = v.style(ui.Style { color: .Some(pal.soft), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-        v.text_box("private", "It stays on this Mac.", .Fill, .Hug, hint)
+        v.text_box("private", "Your photo stays on this Mac. The demo arm is drawn, in the skin tone picked under Style.", .Fill, .Hug, hint)
     } else {
         v.row("hands", ui.Box { gap: 8.0 }) { mut v =>
             act(mut v, pal, "line", "Draw the muscle", s.hand is .Line, .PickHand(.Line))

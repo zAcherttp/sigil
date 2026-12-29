@@ -31,6 +31,42 @@ pub fn read_photo(path: str) -> Option<Photo> needs { Mac } {
     .Some(Photo { px: move raw, w: w.to_u64(), h: h.to_u64() })
 }
 
+/// A drawn forearm in skin of the given tone, to try placing art on without a photo of anyone.
+pub fn demo_photo(which: u64) -> Photo {
+    let w: u64 = 1000
+    let h: u64 = 1300
+    let px = Vec.filled<u8>(w * h * 4, 255u8)
+    let skin = pack(tone(which))
+    let grain = Rng.new(9)
+    for y in 0..h {
+        let v = y.to_f32() / h.to_f32()
+        // Broad at the elbow, swelling over the muscle, narrow at the wrist.
+        let mid = w.to_f32() * (0.50 + 0.045 * std.f32.sin(v * 2.6 - 0.5) + 0.05 * (v - 0.5))
+        let left = w.to_f32() * (0.285 - 0.115 * ramp(v, 0.30, 1.0) + 0.030 * std.f32.sin(v * 4.2 + 0.3))
+        let right = w.to_f32() * (0.270 - 0.100 * ramp(v, 0.25, 1.0) + 0.026 * std.f32.sin(v * 3.4 + 1.6))
+        for x in 0..w {
+            let d = x.to_f32() - mid
+            let u = d / (if d < 0.0 { left } else { right })
+            let o = (y * w + x) * 4
+            let inside = ui.clamp01((1.0 - std.f32.abs(u)) * 200.0)
+            // Lit from the upper left, with the long muscle and a tendon just showing.
+            let round = std.f32.sqrt(std.f32.max(1.0 - u * u, 0.0))
+            let muscle = 0.060 * std.f32.exp(0.0 - (u + 0.25 - 0.2 * v) * (u + 0.25 - 0.2 * v) * 16.0) * (1.0 - v)
+            let tendon = 0.035 * std.f32.exp(0.0 - (u - 0.06) * (u - 0.06) * 260.0) * ramp(v, 0.55, 0.95)
+            let light = 0.40 + 0.62 * std.f32.max(round * 0.86 - u * 0.36, 0.0) + muscle + tendon + grain.jit(0.012)
+            let wall = 0.17 + 0.05 * (1.0 - v) + 0.04 * x.to_f32() / w.to_f32()
+            for q in 0..3u64 {
+                let c = ((skin >> (q.to_u32() * 8u32)) & 255u32).to_f32()
+                // Shade in skin runs warm.
+                let warm = 1.0 - (1.0 - ui.clamp01(light)) * (match q { 0 => 0.0, 1 => 0.14, _ => 0.22 })
+                let body = c * light * warm
+                px[o + q] = std.num.clamp<f32>(lerp(255.0 * wall * (match q { 0 => 0.92, 1 => 0.96, _ => 1.04 }), body, inside), 0.0, 255.0).to_u8()
+            }
+        }
+    }
+    Photo { px: move px, w, h }
+}
+
 /// Sizes the photo so that it covers a stage of `w` by `h` points at `k` points per unit.
 pub fn Photo.fill_stage(mut p: Photo, w: f32, h: f32, k: f32) {
     p.base = std.f32.max(w / p.w.to_f32(), h / p.h.to_f32()) / k

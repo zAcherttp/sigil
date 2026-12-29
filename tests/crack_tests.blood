@@ -68,3 +68,20 @@ test "rerolling again, undoing or drawing part way leaves no broken bones" {
         }
     }
 }
+
+test "every way of breaking starts at the old art and ends at the new" {
+    let a = build(Cfg { form: .Link, seed: 7, detail: 7 }, [], [])
+    let b = build(Cfg { form: .Heart, seed: 9, detail: 9, sym: 11 }, [], [])
+    for way in BREAKS {
+        let c = Crack.new(a, b, 5)
+        c.way = way
+        let (lo, hi) = c.pose().frame()
+        let (alo, ahi) = a.frame()
+        assert P.dist(lo, alo) < 0.05 && P.dist(hi, ahi) < 0.05
+        c.t = way.lasts()
+        assert c.done()
+        let (elo, ehi) = c.pose().frame()
+        let (blo, bhi) = b.frame()
+        assert P.dist(elo, blo) < 0.05 && P.dist(ehi, bhi) < 0.05
+    }
+}

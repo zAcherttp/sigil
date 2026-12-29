@@ -52,13 +52,13 @@ Start from a form (Link, Spine, Mask, Heart, Tendril, Halo, Wing) and draw over 
 
 **Bind an intention** turns a wish into a sigil: vowels and repeats are struck out, the other letters are traced across a wheel, and the trace grows. Keep it, or burn it.
 
-**Your atoms** (Style tab): draw up to three small shapes, each from the root up. The **Yours** brush grows only them; every other brush and form uses them for its thorns. They are kept in `~/Library/Application Support/Sigil`.
+**Your atoms** (Atoms tab): draw up to three small shapes, each from the root up. Each saves when you lift the pen. The **Yours** brush grows only them; every other brush and form uses them for its thorns. They are kept in `~/Library/Application Support/Sigil`.
 
 **Skin tone** (Style tab): the ten tones of the [Monk Skin Tone scale](https://skintone.google), all shown the same size. **Random tone** deals all ten before any repeats, and each launch has a random one ready, so none is the default.
 
 ## Take it to the body
 
-**On your own photo** (Tattoo tab): choose a photo and the art is inked into it, so the skin's light and texture show through. Draw a line down the muscle and the art lies along it; **Wrap round limb** curves it away at the sides. You can keep drawing on it there. The photo never leaves your Mac, and only ends up in a picture or clip if you save one.
+**On your own photo** (Tattoo tab): choose a photo, or the drawn demo arm in any skin tone, and the art is inked into it, so the skin's light and texture show through. Draw a line down the muscle and the art lies along it; **Wrap round limb** curves it away at the sides. You can keep drawing on it there. The photo never leaves your Mac, and only ends up in a picture or clip if you save one.
 
 **Stencil:** a PDF at true size, split across A4 or Letter pages with marks to line them up and a 5 cm ruler to check the print. It can be outlined, filled or flipped. It always prints flat, without the bend from the photo.
 

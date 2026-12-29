@@ -128,3 +128,31 @@ test "changing the ground repaints every tile, with or without art on it" {
         }
     }
 }
+
+test "an atom saves when the pen lifts, and clearing one leaves the others" {
+    let s = State.open(Cfg { seed: 7 })
+    for i in 0..2u64 {
+        let _ = on(mut s, .PickSlot(i), ui.Cmds.new<Msg>())
+        let _ = on(mut s, .OwnDown { pad: s.slot, p: P { x: 0.5, y: 0.9 } }, ui.Cmds.new<Msg>())
+        for q in 1..9u64 { let _ = on(mut s, .OwnMove(P { x: 0.5 + 0.03 * q.to_f32(), y: 0.9 - 0.08 * q.to_f32() }), ui.Cmds.new<Msg>()) }
+        let _ = on(mut s, .OwnUp, ui.Cmds.new<Msg>())
+        assert !s.own[i].pts.is_empty() && s.ask is .Thorns && s.grower is .Atoms
+        assert s.note.starts_with("Atom ${i + 1} saved")
+    }
+    let _ = on(mut s, .OwnClear, ui.Cmds.new<Msg>())
+    assert s.own[1].pts.is_empty() && !s.own[0].pts.is_empty()
+    let _ = on(mut s, .Undo, ui.Cmds.new<Msg>())
+    assert !s.own[1].pts.is_empty()
+}
+
+test "the demo arm is skin in the middle and wall at the sides, in every tone" {
+    for i in 0..TONES {
+        let p = demo_photo(i)
+        let skin = pack(tone(i))
+        let mid = (400 * p.w + p.w / 2) * 4
+        assert p.here() && p.px[400 * p.w * 4] < 80u8
+        // Lit, but still that tone.
+        let red = p.px[mid].to_f32() / (skin & 255u32).to_f32()
+        assert red > 0.75 && red < 1.12
+    }
+}

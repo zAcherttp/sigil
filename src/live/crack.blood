@@ -11,6 +11,16 @@ const BONE: u64 = 4
 const BEATS: [f32; 9] = [0.26, 0.35, 0.40, 0.62, 0.69, 0.73, 0.98, 1.04, 1.22]
 pub const CRACK_TIME: f32 = 1.62
 
+/// The ways a body can break. `Snap` is joint after joint; the rest each have one idea of their own.
+@derive(Copy, Eq)
+pub enum Break { Snap, Unzip, Fist, Twist, Melt, Puppet, Spider, Inhale, Fight }
+pub const BREAKS: [Break; 9] = [.Snap, .Unzip, .Fist, .Twist, .Melt, .Puppet, .Spider, .Inhale, .Fight]
+pub const BREAK_NAMES: [str; 9] = ["Now", "Unzip", "Fist", "Twist", "Melt", "Puppet", "Spider", "Inhale", "Fight"]
+
+pub fn Break.lasts(b: Break) -> f32 {
+    match b { .Snap => CRACK_TIME, .Unzip => 1.75, .Fist => 1.65, .Twist => 1.9, .Melt => 1.9, .Puppet => 1.7, .Spider => 2.0, .Inhale => 1.6, .Fight => 1.75 }
+}
+
 /// A blade as a chain: where its root is, and each segment's heading, length and thickness.
 @derive(Copy)
 pub struct Chain { root: P, head: [f32; 16], len: [f32; 16], r: [f32; 17], w: f32 }
@@ -20,9 +30,9 @@ pub struct Chain { root: P, head: [f32; 16], len: [f32; 16], r: [f32; 17], w: f3
 struct Hinge { on: u64, node: u64, off: P }
 
 /// A blade on its way from one chain to another. `one` and `two` are the beats each bone snaps on.
-pub struct Limb { a: Chain, b: Chain, one: [u64; 4], two: [u64; 4], seed: f32, group: u64, still: bool, ha: Option<Hinge> = Option.None, hb: Option<Hinge> = Option.None }
+pub struct Limb { a: Chain, b: Chain, one: [u64; 4], two: [u64; 4], seed: f32, group: u64, still: bool, mid: P, ha: Option<Hinge> = Option.None, hb: Option<Hinge> = Option.None }
 
-pub struct Crack { limbs: Vec<Limb> = [], order: Vec<u64> = [], t: f32 = 0.0, seed: u64 = 1 }
+pub struct Crack { limbs: Vec<Limb> = [], order: Vec<u64> = [], way: Break = .Snap, t: f32 = 0.0, seed: u64 = 1 }
 
 /// Blade `b` as a chain of equal steps.
 priv fn chain_of(nodes: [Node], b: Bound) -> Chain {
@@ -162,7 +172,7 @@ priv fn set_bones(a: Chain, b: Chain, mut r: Rng, group: u64, still: bool) -> Li
     // The short way round for the first bone; the others follow it.
     let turn = near_turn(b.head[0], a.head[0]) - b.head[0]
     for i in 0..SEGS { e.head[i] = b.head[i] + turn }
-    let out = Limb { a, b: e, one: [0; 4], two: [0; 4], seed: r.range(0.0, 100.0), group, still }
+    let out = Limb { a, b: e, one: [0; 4], two: [0; 4], seed: r.range(0.0, 100.0), group, still, mid: b.mid() }
     // The break runs through the body from its middle, so neighbours go together and hold together.
     let m = b.mid()
     let late = ui.clamp01(std.f32.sqrt(m.x * m.x + m.y * m.y) * 0.8) * 2.6 + 1.2 + 1.2 * std.f32.sin(m.x * 2.3 + m.y * 3.1)
@@ -184,10 +194,62 @@ priv fn snap(s: f32) -> f32 {
 /// How far bone `q` has come: it creeps the whole time, and most of the way it goes in two cracks.
 pub fn Limb.gone(l: Limb, q: u64, t: f32) -> f32 { 0.30 * ramp(t, 0.08, 1.45) + 0.42 * snap(t - BEATS[l.one[q]]) + 0.28 * snap(t - BEATS[l.two[q]]) }
 
-pub fn Crack.done(c: Crack) -> bool { c.t >= CRACK_TIME }
+/// When bone `q` gives, for the breaks that have such a moment.
+priv fn Limb.gives(l: Limb, way: Break, q: u64) -> f32 {
+    match way {
+        .Snap => BEATS[l.one[q]]
+        // Head to foot, bone by bone.
+        .Unzip => 0.22 + ui.clamp01((l.mid.y + 1.0) * 0.5) * 1.05 + q.to_f32() * 0.05
+        .Fist => 0.98 + q.to_f32() * 0.025
+        .Melt => 1.02 + ui.clamp01((l.mid.y + 1.0) * 0.5) * 0.30 + q.to_f32() * 0.03
+        .Inhale => 0.92 + q.to_f32() * 0.03
+        .Fight => 1.06 + q.to_f32() * 0.03
+        // Round the body like the legs of something walking.
+        .Spider => 0.10 + (std.f32.atan2(l.mid.x, 0.0 - l.mid.y) / std.f32.TAU + 0.5) * 1.35
+        .Twist | .Puppet => 99.0
+    }
+}
 
-/// How freely the metal runs together, times what it does at rest: loosest half way.
-pub fn Crack.melt(c: Crack) -> f32 { 1.0 + 0.55 * ramp(c.t, 0.05, 0.40) * (1.0 - ramp(c.t, 1.05, CRACK_TIME)) }
+/// How far bone `q` has come under `way`.
+priv fn Limb.come(l: Limb, way: Break, q: u64, t: f32) -> f32 {
+    match way {
+        .Snap => l.gone(q, t)
+        .Unzip => { let k = snap(t - l.gives(way, q)); 0.10 * ramp(t, 0.0, 1.6) + 0.90 * k }
+        // It changes while it is clenched, where nobody can see.
+        .Fist => ramp(t, 0.55, 0.95)
+        .Melt => ramp(t, 0.55, 1.00)
+        .Twist => ramp(t, 0.62, 1.10)
+        .Puppet => {
+            // Held poses with nothing between them; no two limbs keep the same time.
+            let k: u64 = 0
+            for x in [0.10f32, 0.32f32, 0.40f32, 0.66f32, 0.74f32, 0.80f32, 1.12f32, 1.20f32, 1.46f32] { if t >= x { k += 1 } }
+            if k == 0 { 0.0 } else if k >= 9 { 1.0 } else {
+                let own = 0.5 + 0.5 * std.f32.sin(l.seed * 3.1 + k.to_f32() * 2.4 + q.to_f32() * 0.8)
+                ui.clamp01(k.to_f32() / 9.0 + (own - 0.5) * 0.42)
+            }
+        }
+        .Spider => { let k = l.gives(way, q); ramp(t, k + 0.10, k + 0.20) }
+        .Inhale => 0.10 * ramp(t, 0.0, 0.85) + 0.90 * snap(t - l.gives(way, q))
+        .Fight => {
+            // Twice it nearly gets there and is dragged back. The third time it goes.
+            let a = 0.34 * snap(t - 0.20) * (1.0 - ramp(t, 0.30, 0.56))
+            let b = 0.58 * snap(t - 0.62) * (1.0 - ramp(t, 0.72, 1.00))
+            if t < 0.60 { a } else if t < l.gives(way, q) { b } else { snap(t - l.gives(way, q)) }
+        }
+    }
+}
+
+/// 0 to 1 and back to 0 around something held between `b` and `c`.
+priv fn held(t: f32, a: f32, b: f32, c: f32, d: f32) -> f32 { ramp(t, a, b) * (1.0 - ramp(t, c, d)) }
+
+pub fn Crack.done(c: Crack) -> bool { c.t >= c.way.lasts() }
+
+/// How freely the metal runs together, times what it does at rest.
+pub fn Crack.melt(c: Crack) -> f32 {
+    let end = c.way.lasts()
+    let most: f32 = match c.way { .Melt => 1.3, .Inhale => 0.8, .Fist => 0.9, .Puppet | .Twist => 0.1, .Spider => 0.35, _ => 0.55 }
+    1.0 + most * ramp(c.t, 0.05, 0.45) * (1.0 - ramp(c.t, end - 0.55, end))
+}
 
 /// The body as it stands now, ready to paint.
 pub fn Crack.pose(c: Crack) -> Design {
@@ -195,10 +257,21 @@ pub fn Crack.pose(c: Crack) -> Design {
     let t = c.t
     // The body recoils as a whole only on the three breaks that lead each run of them.
     let jolt: f32 = 0.0
-    for i in [0u64, 3u64, 6u64] {
-        let q = t - BEATS[i]
-        if q >= 0.0 { jolt += std.f32.exp(0.0 - q * 13.0) * std.f32.sin(q * 34.0) * (if i == 3 { -1.0 } else { 1.0 }) }
+    let hits: [f32; 3] = match c.way {
+        .Snap => [BEATS[0], BEATS[3], BEATS[6]]
+        .Fight => [0.20, 0.62, 1.06]
+        .Fist => [0.98, 99.0, 99.0]
+        .Melt => [1.04, 99.0, 99.0]
+        .Inhale => [0.92, 99.0, 99.0]
+        _ => [99.0, 99.0, 99.0]
     }
+    for i in 0..3u64 {
+        let q = t - hits[i]
+        if q >= 0.0 { jolt += std.f32.exp(0.0 - q * 13.0) * std.f32.sin(q * 34.0) * (if i == 1 { -1.0 } else { 1.0 }) }
+    }
+    let way = c.way
+    let clench = if way is .Fist { ramp(t, 0.06, 0.72) * (1.0 - ui.clamp01(snap(t - 0.98))) - 0.10 * std.f32.exp(0.0 - std.f32.max(t - 0.98, 0.0) * 9.0) * (if t > 1.03 { 1.0 } else { 0.0 }) } else { 0.0 }
+    let breath = if way is .Inhale { if t < 0.92 { 1.05 * ramp(t, 0.04, 0.70) + 0.07 * std.f32.sin(t * 60.0) * ramp(t, 0.66, 0.92) } else { 1.05 * std.f32.exp(0.0 - (t - 0.92) * 22.0) - 0.42 * held(t, 0.95, 1.02, 1.10, 1.50) } } else { 0.0 }
     let lean = jolt * 0.010
     let (sl, cl) = std.f32.sin_cos(lean)
     let n = c.limbs.len()
@@ -207,23 +280,36 @@ pub fn Crack.pose(c: Crack) -> Design {
     for i in c.order {
         let l = c.limbs[i]
         let at = i * (SEGS + 1)
-        let first = if l.still { 1.0 } else { l.gone(0, t) }
+        let first = if l.still { 1.0 } else { l.come(way, 0, t) }
         let p = P.lerp(l.a.root, l.b.root, first)
         if l.ha is .Some(a) { if l.hb is .Some(b) {
             let e = all[a.on * (SEGS + 1) + a.node]
             let f = all[b.on * (SEGS + 1) + b.node]
             p = P.lerp(P { x: e.x + a.off.x, y: e.y + a.off.y }, P { x: f.x + b.off.x, y: f.y + b.off.y }, first)
         } }
+        let side: f32 = if std.f32.sin(l.seed) > 0.0 { 1.0 } else { -1.0 }
+        // Legs draw in one at a time and are put down again elsewhere.
+        let step = if way is .Spider && !l.still { let k = l.gives(way, 0); held(t, k, k + 0.10, k + 0.18, k + 0.34) } else { 0.0 }
+        let sag = if way is .Melt { ramp(t, 0.05, 0.85) * (1.0 - ui.clamp01(snap(t - l.gives(way, 0)))) } else { 0.0 }
+        let fat = 1.0 + breath + 0.35 * std.f32.max(clench, 0.0)
         for q in 0..SEGS + 1 {
             let bone = std.num.min<u64>(q / BONE, 3)
-            let g = if l.still { 1.0 } else { l.gone(bone, t) }
-            all[at + q] = Node { x: p.x, y: p.y, r: std.f32.max(lerp(l.a.r[q], l.b.r[q], g), 0.0) }
+            let g = if l.still { 1.0 } else { l.come(way, bone, t) }
+            all[at + q] = Node { x: p.x, y: p.y, r: std.f32.max(lerp(l.a.r[q], l.b.r[q], g), 0.0) * fat }
             if q == SEGS { break }
 // A joint trembles only while it is about to give, and then it is still.
-            let soon = t - BEATS[l.one[bone]]
+            let soon = if way is .Snap || way is .Fight || way is .Unzip { t - l.gives(way, bone) } else { 1.0 }
             let shake = if l.still || l.group != 0 || soon > 0.0 || soon < -0.13 { 0.0 } else { 0.020 * ramp(soon, -0.13, -0.02) * std.f32.sin(t * 84.0 + l.seed) }
             let h = lerp(l.a.head[q], l.b.head[q], g) + shake
             let len = std.f32.max(lerp(l.a.len[q], l.b.len[q], g), 0.0)
+            if clench != 0.0 { h += clench * side * 0.34 * q.to_f32(); len = len * (1.0 - 0.45 * clench) }
+            if step > 0.0 { h += step * side * 0.16 * q.to_f32(); len = len * (1.0 - 0.62 * step) }
+            if sag > 0.0 {
+                // The bones are gone: whatever pointed anywhere hangs.
+                let down = near_turn(std.f32.HALF_PI, h)
+                h = lerp(h, down, sag * (0.35 + 0.55 * q.to_f32() / SEGS.to_f32()))
+                len = len * (1.0 + 0.22 * sag)
+            }
             p = P { x: p.x + std.f32.cos(h) * len, y: p.y + std.f32.sin(h) * len }
         }
     }
@@ -233,13 +319,29 @@ pub fn Crack.pose(c: Crack) -> Design {
         let at = out.nodes.len()
         for q in 0..SEGS + 1 {
             let e = all[i * (SEGS + 1) + q]
-            out.nodes.push(Node { x: e.x * cl - e.y * sl, y: e.x * sl + e.y * cl + jolt * 0.003, r: e.r })
+            let x = e.x * (1.0 - 0.40 * clench)
+            let y = e.y * (1.0 - 0.40 * clench)
+            let fat: f32 = 1.0
+            if way is .Twist {
+                // Turned about its own spine like a neck, the top leading and the bottom dragging after.
+                let lag = ui.clamp01((e.y + 1.0) * 0.5) * 0.46
+                let turn: f32 = 0.0
+                for k in 0..4u64 { turn += 0.25 * ui.clamp01(snap((t - 0.16 - k.to_f32() * 0.27 - lag) * 0.62)) }
+                x = e.x * std.f32.cos(turn * std.f32.TAU)
+            }
+            if way is .Unzip {
+                // A lump under the skin runs ahead of the break.
+                let d = (e.y - lerp(-1.1, 1.2, ramp(t, 0.10, 1.32) * 0.5 + ui.clamp01((t - 0.10) / 1.22) * 0.5)) / 0.13
+                fat = 1.0 + 0.95 * std.f32.exp(0.0 - d * d)
+            }
+            if way is .Melt { y += 0.10 * ramp(t, 0.1, 0.85) * (1.0 - ui.clamp01(snap(t - 1.04))) }
+            out.nodes.push(Node { x: x * cl - y * sl, y: x * sl + y * cl + jolt * 0.003, r: e.r * fat })
         }
-        out.bounds.push(wrap(out.nodes.view_of(), at, std.f32.max(lerp(l.a.w, l.b.w, ui.clamp01(l.gone(0, t))), 0.001), l.group))
+        out.bounds.push(wrap(out.nodes.view_of(), at, std.f32.max(lerp(l.a.w, l.b.w, ui.clamp01(l.come(way, 0, t))), 0.001), l.group))
         // The skin splits across a joint as it goes, and closes again behind it.
-        if l.still { continue }
+        if l.still || way is .Spider || way is .Melt { continue }
         for q in 1..4u64 {
-            let s = t - BEATS[l.one[q]]
+            let s = t - l.gives(way, q)
             let open = if s < 0.0 || s > 0.26 { 0.0 } else { ramp(s, 0.0, 0.03) * (1.0 - ramp(s, 0.05, 0.26)) }
             let torn = r.chance(0.30)
             let e = out.nodes[at + q * BONE]

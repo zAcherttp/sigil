@@ -47,7 +47,7 @@ priv fn read_opts(args: Vec<str>) -> Opts {
             "--skin" => o.skin = match x { "paper" => .Paper, "skin" => .Skin, "stencil" => .Stencil, "blood" => .Blood, _ => .Void }
             "--word" => o.word = x.clone()
             "--trace" => o.trace = x == "on"
-            "--tab" => o.tab = match x { "style" => .Style, "tattoo" => .Tattoo, _ => .Design }
+            "--tab" => o.tab = match x { "style" => .Style, "atoms" => .Atoms, "tattoo" => .Tattoo, _ => .Design }
             "--tall" => o.tall = (std.num.parse_f64(x) ?? 150.0).to_f32()
             "--size" => o.size = (std.num.parse_f64(x) ?? 100.0).to_f32() * 0.01
             "--photo" => o.photo = x.clone()
@@ -140,6 +140,14 @@ pub fn main() -> u8 {
                 std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Could not write ${o.svg}"); 1u8 }
             }
         }
+        if o.at == "breaks" {
+            let path = std.bytes.of_str(o.svg)
+            if Mac.clip_begin(path.view_of(), WALL, WALL, CLIP_FPS) != 0i32 { std.sys.Stdio.eprintln("Could not write ${o.svg}"); return 1u8 }
+            let w = Wall.new()
+            let fire = Fire {}
+            while w.at < w.total { let px = w.step(fire); if Mac.clip_frame(px.view_of()) != 0i32 { return 1u8 } }
+            return if Mac.clip_end() == 0i32 { 0u8 } else { 1u8 }
+        }
         if o.at == "demo" {
             let path = std.bytes.of_str(o.svg)
             if Mac.clip_begin(path.view_of(), CLIP_W, CLIP_H, CLIP_FPS) != 0i32 { std.sys.Stdio.eprintln("Could not write ${o.svg}"); return 1u8 }
@@ -186,7 +194,7 @@ pub fn main() -> u8 {
             s.dice = Rng.new(std.perf.now_ns())
             if !o.toned { s.deal(); s.repaint = true }
         }
-        if !o.photo.is_empty() { if (move read_photo(o.photo)) is .Some(p) {
+        if !o.photo.is_empty() { if (move (if o.photo == "demo" { Option.Some(demo_photo(o.tone)) } else { read_photo(o.photo) })) is .Some(p) {
             s.set_photo(move p, ui.Size { w: 1180.0 - PANEL_W, h: 850.0 - BAR_H })
             s.hand = .Draw
             s.note_left = 0.0
@@ -243,6 +251,7 @@ priv fn errand(mut s: State, stage: ui.Size) needs { ui.desktop.Host, Mac, std.s
                 if (move read_photo(all[0])) is .Some(p) { s.set_photo(move p, stage) } else { s.say("Could not read that photo") }
             } }
         }
+        .Demo => s.set_photo(demo_photo(s.tone), stage)
         .Thorns => if thorns_path() is .Some(dir) {
             try {
                 std.sys.Fs.make_dir_all(dir)?
