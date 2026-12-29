@@ -42,7 +42,7 @@ test "what did not change holds still, and nothing is ever lost on the way" {
     let still: u64 = 0
     for l in c.limbs { if l.still { still += 1 } }
     assert still > 5 && still < c.limbs.len()
-    for i in 0..123u64 {
+    for i in 0..99u64 {
         c.t = i.to_f32() / 60.0
         let d = c.pose()
         assert d.bounds.len() > still
@@ -83,5 +83,26 @@ test "every way of breaking starts at the old art and ends at the new" {
         let (elo, ehi) = c.pose().frame()
         let (blo, bhi) = b.frame()
         assert P.dist(elo, blo) < 0.05 && P.dist(ehi, bhi) < 0.05
+    }
+}
+
+test "a needle is rigid: it swings in one piece, once past its mark, and locks" {
+    let a = build(Cfg { form: .Link, seed: 7, detail: 7 }, [], [])
+    let c = Crack.new(a, build(Cfg { form: .Link, seed: 21, detail: 21 }, [], []), 5)
+    for l in c.limbs {
+        if l.still { continue }
+        let turns: u64 = 0
+        let was = l.come(.Rupture, 0, l.hit + 0.04)
+        let up = true
+        for i in 1..60u64 {
+            let t = l.hit + 0.04 + i.to_f32() / 60.0
+            let now = l.come(.Rupture, 0, t)
+            // Root and tip move as one.
+            assert now == l.come(.Rupture, SEGS, t)
+            if std.f32.abs(now - was) > 0.012 { if (now > was) != up { up = !up; turns += 1 } }
+            was = now
+            if t > l.hit + 0.26 { assert std.f32.abs(now - 1.0) < 0.012 }
+        }
+        assert turns <= 1
     }
 }

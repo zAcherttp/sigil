@@ -5,7 +5,7 @@
 namespace sigil
 
 /// Segments in a blade, and in each of its four bones.
-const SEGS: u64 = 16
+pub const SEGS: u64 = 16
 const BONE: u64 = 4
 /// When the snaps come, in seconds. Uneven, so none can be waited for.
 const BEATS: [f32; 9] = [0.26, 0.35, 0.40, 0.62, 0.69, 0.73, 0.98, 1.04, 1.22]
@@ -19,7 +19,7 @@ pub const BREAKS: [Break; 10] = [.Rupture, .Snap, .Dread, .Crackle, .Wrong, .Out
 pub const BREAK_NAMES: [str; 10] = ["Rupture", "Before", "Slow dread", "Knuckles", "Wrong way", "Spine out", "Fingers in", "Out of socket", "Whip", "Silence"]
 
 pub fn Break.lasts(b: Break) -> f32 {
-    match b { .Rupture => 2.05, .Snap => CRACK_TIME, .Dread => 2.60, .Crackle => 1.80, .Wrong => 1.95, .Outward => 1.80, .Inward => 1.80, .Socket => 1.70, .Whip => 1.90, .Silence => 2.30 }
+    match b { .Rupture => 1.65, .Snap => CRACK_TIME, .Dread => 2.60, .Crackle => 1.80, .Wrong => 1.95, .Outward => 1.80, .Inward => 1.80, .Socket => 1.70, .Whip => 1.90, .Silence => 2.30 }
 }
 
 /// A blade as a chain: where its root is, and each segment's heading, length and thickness.
@@ -31,7 +31,7 @@ pub struct Chain { root: P, head: [f32; 16], len: [f32; 16], r: [f32; 17], w: f3
 struct Hinge { on: u64, node: u64, off: P }
 
 /// A blade on its way from one chain to another. `one` and `two` are the beats each bone snaps on.
-pub struct Limb { a: Chain, b: Chain, one: [u64; 4], two: [u64; 4], seed: f32, group: u64, still: bool, mid: P, ha: Option<Hinge> = Option.None, hb: Option<Hinge> = Option.None }
+pub struct Limb { a: Chain, b: Chain, one: [u64; 4], two: [u64; 4], seed: f32, group: u64, still: bool, mid: P, hit: f32 = 0.0, ha: Option<Hinge> = Option.None, hb: Option<Hinge> = Option.None }
 
 pub struct Crack { limbs: Vec<Limb> = [], order: Vec<u64> = [], way: Break = .Rupture, t: f32 = 0.0, seed: u64 = 1 }
 
@@ -149,6 +149,7 @@ priv fn Crack.hang(mut c: Crack) {
     for k in 0..n {
         let i = weights[k].1
         c.order.push(i)
+        c.limbs[i].hit = c.limbs[i].own_blow()
         if k == 0 || c.limbs[i].still || c.limbs[i].group != 0 { continue }
         let ha = Hinge { on: 0, node: 0, off: P { x: 0.0, y: 0.0 } }
         let hb = ha
@@ -165,6 +166,8 @@ priv fn Crack.hang(mut c: Crack) {
         }
         c.limbs[i].ha = .Some(ha)
         c.limbs[i].hb = .Some(hb)
+        // A needle goes with what carries it, not a moment of its own later.
+        if c.limbs[i].b.w < 0.60 * c.limbs[hb.on].b.w { c.limbs[i].hit = c.limbs[hb.on].hit + 0.012 }
     }
 }
 
@@ -200,14 +203,14 @@ const BLOWS: [f32; 4] = [0.42, 0.68, 0.80, 1.14]
 /// How long everything stops dead as a joint bursts, before it flies.
 const STOP: f32 = 0.034
 
-/// Which blow takes this limb: the core first, the furthest limbs last.
-priv fn Limb.blow(l: Limb) -> f32 {
-    BLOWS[std.num.clamp<f32>(l.out() * 2.9 + 0.9 * std.f32.sin(l.seed * 5.1) + 0.3, 0.0, 3.0).to_u64()]
+/// Which blow takes this limb: the core first, the furthest last, and neighbours together.
+priv fn Limb.own_blow(l: Limb) -> f32 {
+    BLOWS[std.num.clamp<f32>(l.out() * 2.9 + 0.8 * std.f32.sin(l.mid.x * 2.3 + l.mid.y * 3.1) + 0.3, 0.0, 3.0).to_u64()]
 }
 
 /// How hard the limb is being thrown at this instant, 0 to 1.
 priv fn Limb.flung(l: Limb, t: f32) -> f32 {
-    let s = (t - l.blow() - STOP - 0.035) / 0.042
+    let s = (t - l.hit - STOP - 0.035) / 0.042
     std.f32.exp(0.0 - s * s)
 }
 
@@ -221,7 +224,7 @@ priv fn Limb.out(l: Limb) -> f32 { ui.clamp01(std.f32.sqrt(l.mid.x * l.mid.x + l
 priv fn Limb.gives(l: Limb, way: Break, q: u64) -> f32 {
     let k = q.to_f32()
     match way {
-        .Rupture => l.blow() + k * 0.012
+        .Rupture => l.hit + k * 0.012
         .Snap | .Socket | .Whip => BEATS[l.one[q]]
         .Dread => BEATS[l.one[q]] / SLOW
         .Crackle => 0.20 + BEATS[l.one[q]] * 0.70
@@ -233,19 +236,17 @@ priv fn Limb.gives(l: Limb, way: Break, q: u64) -> f32 {
 }
 
 /// How far node `i` of the chain has come under `way`.
-priv fn Limb.come(l: Limb, way: Break, i: u64, t: f32) -> f32 {
+pub fn Limb.come(l: Limb, way: Break, i: u64, t: f32) -> f32 {
     let q = std.num.min<u64>(i / BONE, 3)
     let s = t - l.gives(way, q)
     match way {
-        // Loaded like spring steel, bending the wrong way all along its length. It holds, bursts,
-        // is thrown well past where it was going, and rings there: stiff at the root, wild at the tip.
+        // Drawn back like a bar in a vice. It holds, bursts, swings once past where it was going, and
+        // locks there. The same for every node: steel this thick does not wave about.
         .Rupture => {
-            let u = std.num.min<u64>(i, SEGS).to_f32() / SEGS.to_f32()
-            let load = 0.34 * (0.30 + 0.70 * u)
-            let e = t - l.blow() - u * 0.045
-            if e < 0.0 { 0.0 - load * ramp(e, -0.44, -0.03) }
-            else if e < STOP { 0.0 - load }
-            else { 1.0 - (1.0 + load) * std.f32.exp((STOP - e) * lerp(19.0, 7.2, u)) * std.f32.cos((e - STOP) * 36.0) }
+            let e = t - l.hit
+            if e < 0.0 { 0.0 - 0.26 * ramp(e, -0.44, -0.03) }
+            else if e < STOP { -0.26 }
+            else { 1.0 - 1.26 * std.f32.exp((STOP - e) * 23.0) * std.f32.cos((e - STOP) * 36.0) }
         }
         .Snap | .Socket => l.gone(q, t)
         // Long strain, and the draw back before each break is one you can see coming.
@@ -309,7 +310,7 @@ pub fn Crack.pose(c: Crack) -> Design {
     }
     for i in 0..3u64 {
         let q = t - hits[i]
-        if q >= 0.0 { jolt += std.f32.exp(0.0 - q * 13.0) * std.f32.sin(q * 34.0) * (if i == 1 { -1.0 } else { 1.0 }) }
+        if q >= 0.0 { jolt += std.f32.exp(0.0 - q * (if c.way is .Rupture { 21.0 } else { 13.0 })) * std.f32.sin(q * 34.0) * (if i == 1 { -1.0 } else { 1.0 }) }
     }
     let way = c.way
     let lean = jolt * 0.010
@@ -335,19 +336,30 @@ pub fn Crack.pose(c: Crack) -> Design {
             let far = std.f32.min(0.022 + 0.10 * l.b.len[0] * SEGS.to_f32(), 0.075) * loose
             p = P { x: p.x + std.f32.cos(h) * far - std.f32.sin(h) * far * 0.5, y: p.y + std.f32.sin(h) * far + std.f32.cos(h) * far * 0.5 }
         }
-        // Metal draws out thin as it is thrown.
+        // How far the limb turns as a whole, and at least enough that the strain and the throw show.
+        let swing: f32 = 0.0
+        for q in 0..SEGS { swing += (l.b.head[q] - l.a.head[q]) / SEGS.to_f32() }
+        if std.f32.abs(swing) < 0.7 { swing = if swing < 0.0 { -0.7 } else { 0.7 } }
+        // Metal draws out a little as it is thrown.
         let thrown = if way is .Rupture && !l.still && l.group == 0 { l.flung(t) } else { 0.0 }
         for q in 0..SEGS + 1 {
             let bone = std.num.min<u64>(q / BONE, 3)
             let g = if l.still { 1.0 } else { l.come(way, q, t) }
-            all[at + q] = Node { x: p.x, y: p.y, r: std.f32.max(lerp(l.a.r[q], l.b.r[q], g), 0.0) * (1.0 - 0.24 * thrown) }
+            all[at + q] = Node { x: p.x, y: p.y, r: std.f32.max(lerp(l.a.r[q], l.b.r[q], if way is .Rupture { ui.clamp01(g) } else { g }), 0.0) * (1.0 - 0.06 * thrown) }
             if q == SEGS { break }
 // A joint trembles only while it is about to give, and then it is still.
             let soon = if way is .Crackle || way is .Whip || way is .Rupture { 1.0 } else { t - l.gives(way, bone) }
             let shake = if l.still || l.group != 0 || soon > 0.0 || soon < -0.13 { 0.0 } else { 0.020 * ramp(soon, -0.13, -0.02) * std.f32.sin(t * 84.0 + l.seed) }
             let h = lerp(l.a.head[q], l.b.head[q], g) + shake
             let len = std.f32.max(lerp(l.a.len[q], l.b.len[q], g), 0.0)
-            len = len * (1.0 + 0.34 * thrown)
+            if way is .Rupture {
+                // Its shape only ever goes from the old to the new. What is drawn back and thrown past
+                // is the whole limb, turning about its root in one piece.
+                let k = ui.clamp01(g)
+                h = lerp(l.a.head[q], l.b.head[q], k) + std.num.clamp<f32>((g - k) * swing, -0.34, 0.34)
+                len = std.f32.max(lerp(l.a.len[q], l.b.len[q], k), 0.0)
+            }
+            len = len * (1.0 + 0.07 * thrown)
             if loose > 0.0 { len = len * (1.0 + 0.10 * loose) }
             p = P { x: p.x + std.f32.cos(h) * len, y: p.y + std.f32.sin(h) * len }
         }
