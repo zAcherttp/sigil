@@ -50,7 +50,9 @@ Every button shows the stroke it makes, and the spines follow the sliders. **Siz
 
 Start from a form (Link, Spine, Mask, Heart, Tendril, Halo, Wing) and draw over it, or press **Clear** for an empty stage. **Flow** sets how far joints web together. **Line** is Liquid (shaded metal, the default), Outline or Solid.
 
-**Bind an intention** turns a wish into a sigil: vowels and repeats are struck out, the other letters are traced across a wheel, and the trace grows. Keep it, or burn it.
+**Bind an intention** turns your words into a sigil. Vowels and repeats are struck out; the letters that are left break apart and share one spine, first letter at the top, and the mirror hides them. They are really in there: watch them light up in order, or read down the right half. The same words always make the same sigil, and your own atoms grow on it. Keep it, or burn it.
+
+<p align="center"><img src="docs/bind.gif" width="560" alt="The words nothing can hold me, typed in metal, breaking into one sigil, then glowing inside it"></p>
 
 **Your atoms** (Atoms tab): draw up to three small shapes, each from the root up. Each saves when you lift the pen. The **Yours** brush grows only them; every other brush and form uses them for its thorns. They are kept in `~/Library/Application Support/Sigil`.
 
@@ -84,7 +86,7 @@ The limits start at 0.5 mm lines and 1 mm gaps. Those are only starting points: 
 
 | Folder | Holds |
 |---|---|
-| `src/art` | the art itself: `geo` blades and symmetry, `forms`, `grow` tools and spines, `flesh` one closed contour, `check` the tattoo check, `lay` placing on a body, `own` drawn thorns, `wordmark` |
+| `src/art` | the art itself: `geo` blades and symmetry, `forms`, `grow` tools and spines, `flesh` one closed contour, `check` the tattoo check, `lay` placing on a body, `own` drawn thorns, `letters` Roman capitals, `wordmark` |
 | `src/live` | what moves on screen: `board` the tiles, `ink` skins and metal, `crack` how one design breaks into the next, `photo`, `fire` |
 | `src/save` | files: `svg`, `stencil`, `reel`, `demo` the film above, and `mac` for the calls into macOS |
 | `src/app` | state and screens: `app`, `samples` on the buttons, `ritual` and `rite`, `main`, `bench` |

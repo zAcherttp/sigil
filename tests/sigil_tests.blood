@@ -151,7 +151,7 @@ test "drawing a piece at a time paints exactly what painting it whole does" {
             r.s.picture(vp, 2)
             let whole = Board {}
             whole.aim(r.s.board.view)
-            whole.update(r.s.art, r.s.cfg.flow, r.s.art.bounds.len(), Look { line, pal: r.s.skin.palette(), clock: r.s.clock }, true, Fire {})
+            whole.update(r.s.art, r.s.cfg.flow, r.s.art.bounds.len(), Look { line, pal: r.s.skin.palette() }, true, Fire {})
             for i in 0..whole.tiles.len() { assert whole.tiles[i].px == r.s.board.tiles[i].px }
         }
     }
@@ -178,6 +178,34 @@ test "a wish of vowels still leaves a line" {
     assert survivors(strike("aeio a")) == [0, 4, 8, 14]
     let g = strike("a")
     assert !build(word_cfg(g), g, []).work.blades.is_empty()
+}
+
+test "every blade's bounds reach its tips" {
+    for p in [Prof.Moon, Prof.Horn, Prof.Hook, Prof.Rope, Prof.Limb] { for i in 0..101u64 { assert p.at(i.to_f32() / 100.0) >= 0.0 } }
+    let g = strike("love")
+    let d = build(word_cfg(g), g, [])
+    for i in 0..d.work.blades.len() {
+        let b = d.work.blades[i]
+        for e in [b.at, b.at + b.n - 1] { assert d.work.pts[e].y <= d.bounds[i].hi.y && d.work.pts[e].y >= d.bounds[i].lo.y }
+    }
+}
+
+test "every surviving letter is in the sign, in order" {
+    for ix in 0..26u64 { let c = capital(ix); assert c.stem || !c.strokes.is_empty() }
+    let g = strike("Nothing can hold me")
+    let cfg = word_cfg(g)
+    let d = build(cfg, g, [])
+    let veins = veins_of(g, cfg, [])
+    let last: f32 = -9.0
+    for i in 0..survivors(g).len() {
+        let sum: f32 = 0.0
+        let n: f32 = 0.0
+        for q in veins { if q.letter == i { let b = d.work.blades[q.blade]; for e in 0..b.n { sum += d.work.pts[b.at + e].y; n += 1.0 } } }
+        assert n > 0.0 && sum / n > last
+        last = sum / n
+    }
+    let (row, struck) = inscribe("Nothing can hold me", g, 1.0)
+    assert !row.work.blades.is_empty() && !struck.blades.is_empty()
 }
 
 test "case and spacing do not change an intention" {
@@ -271,7 +299,7 @@ test "the ritual runs to the charge, and keeping it brings it to the forge" {
         assert r.s.rite.phase is .Ask
         let _ = on(mut r.s, .Word("be free"), ui.Cmds.new<Msg>())
         let _ = on(mut r.s, .Begin, ui.Cmds.new<Msg>())
-        for p in [Phase.Strike, Phase.Trace, Phase.Rise] {
+        for p in [Phase.Strike, Phase.Bind] {
             assert r.s.rite.phase == p
             r.wait(p.lasts() + 0.05)
         }
@@ -285,7 +313,8 @@ test "the ritual runs to the charge, and keeping it brings it to the forge" {
 test "burning forgets the words" {
     provide { std.sys.MemFs } {
         let r = Rig.open()
-        r.s.rite = Ritual { phase: .Ask, word: "let go" }
+        r.s.rite = Ritual { phase: .Ask }
+        r.s.rite.say("let go")
         let _ = on(mut r.s, .Begin, ui.Cmds.new<Msg>())
         r.s.rite.go(.Charged)
         let _ = on(mut r.s, .Burn, ui.Cmds.new<Msg>())

@@ -3,7 +3,7 @@
 namespace sigil
 
 /// `Gen.through`, sampled finely enough to be looked at up close.
-priv fn Gen.stroke(mut g: Gen, ctl: [P], w: f32, prof: Prof) -> u64 {
+pub fn Gen.stroke(mut g: Gen, ctl: [P], w: f32, prof: Prof) -> u64 {
     let at = g.w.pts.len()
     let n = ctl.len()
     for i in 0..n - 1 {

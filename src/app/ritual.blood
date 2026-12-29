@@ -1,5 +1,5 @@
-/// The old way to make a sigil: write what you want, strike the vowels and the repeats, trace what
-/// is left across a wheel of letters, and let the trace become the mark.
+/// The old way to make a sigil: write what you want, strike the vowels and the repeats, and bind the
+/// letters that are left into one sign.
 namespace sigil
 
 /// One letter of the intention: `kept` survives the strike. `ix` is 0 for A.
@@ -34,22 +34,6 @@ pub fn survivors(glyphs: Vec<Glyph>) -> Vec<u64> {
     out
 }
 
-const RINGS: [(u64, f32); 3] = [(3, 0.24), (8, 0.54), (15, 0.86)]
-
-/// Where letter `ix` sits on the wheel: A to C inside, D to K between, L to Z outside.
-pub fn wheel_at(ix: u64) -> P {
-    let at = ix
-    for r in 0..3u64 {
-        let (n, rad) = RINGS[r]
-        if at < n || r == 2 {
-            let a = std.f32.TAU * (at.to_f32() + 0.5 * (r % 2).to_f32()) / n.to_f32() - std.f32.HALF_PI
-            return P { x: std.f32.cos(a) * rad, y: std.f32.sin(a) * rad }
-        }
-        at -= n
-    }
-    P { x: 0.0, y: 0.0 }
-}
-
 /// The same intention always gives the same seed, whatever its case or spacing.
 pub fn word_seed(glyphs: Vec<Glyph>) -> u64 {
     let h: u64 = 7
@@ -63,53 +47,105 @@ pub fn word_cfg(glyphs: Vec<Glyph>) -> Cfg {
     Cfg { form: .Blank, seed, detail: seed, growth: 0.62, thorns: 0.62, curl: 0.42, weight: 0.5, chaos: 0.4, sym: 11 }
 }
 
-/// Grows the trace of `glyphs` into a sigil, before symmetry.
-pub fn bind(glyphs: Vec<Glyph>, cfg: Cfg) -> Work {
-    let keep = survivors(glyphs)
-    let g = Gen.new(cfg)
-    if keep.is_empty() { return move g.w }
-    let stops: Vec<P> = []
-    for ix in keep {
-        let p = wheel_at(ix)
-        stops.push(P { x: p.x * 0.66, y: p.y * 0.92 })
-    }
-    // One letter still needs a line to walk.
-    if stops.len() == 1 { stops.push(P { x: 0.0, y: 0.0 }) }
-    // Between letters the line bows, first one way and then the other.
-    let ctl: Vec<P> = [stops[0]]
-    for i in 1..stops.len() {
-        let a = stops[i - 1]
-        let b = stops[i]
-        let bow = (if i % 2 == 0 { 0.17 } else { -0.17 }) * g.r.range(0.7, 1.3)
-        ctl.push(P { x: (a.x + b.x) * 0.5 - (b.y - a.y) * bow, y: (a.y + b.y) * 0.5 + (b.x - a.x) * bow })
-        ctl.push(b)
-    }
+/// One stroke of a hidden letter: which blade it is, and which surviving letter it belongs to.
+@derive(Copy, Eq)
+pub struct Vein { blade: u64, letter: u64 }
 
-    let ax = g.through([P { x: 0.0, y: -1.10 }, P { x: 0.0, y: 0.0 }, P { x: 0.0, y: 1.20 }], 0.020, .Moon, 0.0, 0.4)
-    g.solo(ax)
-    let trace = g.through(ctl.view_of(), 0.024, .Rope, 0.0, 0.62)
-    g.dress(trace, 0.06, 0.94, 2 + (keep.len().to_f32() * 2.4 * cfg.growth).to_u64(), .Both, 0.24)
-    // Every letter opens a hole in the line, and the line grows a claw where it turned.
-    for i in 0..stops.len() {
-        let p = stops[i]
-        let from = if i == 0 { ctl[1] } else { ctl[i * 2 - 1] }
-        let into = std.f32.atan2(p.y - from.y, p.x - from.x)
-        let t = 0.62 * i.to_f32() / stops.len().to_f32()
-        let r = g.r.range(0.060, 0.095)
-        g.cell(P { x: p.x + std.f32.cos(into) * r * 0.9, y: p.y + std.f32.sin(into) * r * 0.9 }, r, r * 1.15, into + std.f32.PI, 0.017, t)
-        let _ = g.thorn(p, into, if i % 2 == 0 { 1.0 } else { -1.0 }, 0.42, 0.022, t)
+/// Where the letters of `glyphs` lie among the blades of the sigil built from them. The first copy a
+/// symmetry makes keeps the order the blades were cut in, so the numbers hold there too.
+pub fn veins_of(glyphs: Vec<Glyph>, cfg: Cfg, own: Vec<Thorn>) -> Vec<Vein> {
+    let g = Gen.new(cfg)
+    g.own = copy_thorns(own)
+    bind(mut g, glyphs)
+}
+
+/// How wide the piece runs at `u` down its spine, for each of the four figures a word can take: a
+/// spindle, a crown, an anchor and an hourglass.
+priv fn figure(kind: u64, u: f32) -> f32 {
+    match kind {
+        0 => 0.52 + 0.48 * std.f32.sin(std.f32.PI * u)
+        1 => 1.0 - 0.55 * ramp(u, 0.12, 1.0)
+        2 => 0.45 + 0.55 * ramp(u, 0.1, 0.9)
+        _ => 0.55 + 0.45 * std.f32.abs(2.0 * u - 1.0)
     }
-    // Horns thrown out of the axis behind the trace, fewer for longer words.
-    let horns = std.num.max<u64>(6 - std.num.min<u64>(keep.len() / 3, 3), 3)
-    for i in 0..horns {
-        let f = i.to_f32() / (horns - 1).to_f32()
-        let up: f32 = if f < 0.5 { -1.0 } else { 1.0 }
-        let t = 0.5 + 0.08 * i.to_f32()
-        let b = g.sweep(Sweep {
-            from: P { x: 0.0, y: lerp(-0.60, 0.60, f) }, head: lerp(-0.85, 0.85, f) + g.r.jit(0.3), len: g.r.range(0.75, 1.05)
-            k0: 0.0 - up * g.r.range(0.5, 1.4), k1: up * g.r.range(2.4, 4.2), pow: 1.1, w: 0.030, t0: t, t1: t + 0.4
-        })
-        g.dress(b, 0.15, 0.8, 2 + (cfg.growth * 3.0).to_u64(), if up > 0.0 { .Left } else { .Right }, 0.25)
+}
+
+/// Binds the surviving letters into one sign, before symmetry. They share a single spine, first
+/// letter at the top, each standing on the right of it; the mirror closes the sign and hides them.
+/// Returns the strokes that are the letters themselves.
+pub fn bind(mut g: Gen, glyphs: Vec<Glyph>) -> Vec<Vein> {
+    let keep = survivors(glyphs)
+    let veins: Vec<Vein> = []
+    if keep.is_empty() { return move veins }
+    let n = keep.len()
+    let kind = g.r.next() % 4
+    // The first letter is the tallest; the others take uneven shares of what is left.
+    let shares: Vec<f32> = []
+    let sum: f32 = 0.0
+    for i in 0..n { let s = if i == 0 { 1.45 } else { g.r.range(0.80, 1.25) }; shares.push(s); sum += s }
+    let tall: f32 = std.num.clamp<f32>(0.62 + 0.17 * n.to_f32(), 0.8, 1.9)
+    let y = tall * -0.5
+    let spine = g.through([P { x: 0.0, y: y - 0.42 }, P { x: 0.0, y: y * 0.4 }, P { x: 0.0, y: 0.0 - y * 0.4 }, P { x: 0.0, y: 0.56 - y }], 0.020, .Moon, 0.0, 0.4)
+    g.solo(spine)
+    let belly: Vec<P> = []
+    for i in 0..n {
+        let c = capital(keep[i])
+        let h = tall * shares[i] / sum * 0.5
+        let u = (i.to_f32() + 0.5) / n.to_f32()
+        // Wide and narrow by turns, and every arm lifts at the head and falls at the foot, so letters
+        // stacked on each other read as ribs and not as rungs.
+        let kx = std.f32.min(figure(kind, u) * 0.54, h * 2.6) * (if i % 2 == 0 { 1.12 } else { 0.78 }) * g.r.range(0.92, 1.08)
+        let tilt = lerp(-0.52, 0.62, u) * kx + g.r.jit(0.03)
+        let mid = y + h
+        // Neighbours lock into each other a little.
+        let ky = h * 0.93
+        let t = 0.45 * u
+        let w = std.num.clamp<f32>(h * 0.16, 0.017, 0.036)
+        if c.stem {
+            let b = g.through([P { x: 0.0, y: mid - ky * 1.4 }, P { x: 0.0, y: mid }, P { x: 0.0, y: mid + ky * 1.4 }], w * 1.25, .Moon, t, t + 0.2)
+            g.solo(b)
+            veins.push(Vein { blade: b, letter: i })
+        }
+        let far = P { x: 0.0, y: mid }
+        for s in c.strokes {
+            let ctl: Vec<P> = []
+            for p in s.pts { ctl.push(P { x: p.x * kx, y: mid + p.y * ky + tilt * std.f32.max(p.x, 0.0) * p.x }) }
+            let b = g.through(ctl.view_of(), w * (0.35 + 0.75 * s.w), .Moon, t, t + 0.25)
+            veins.push(Vein { blade: b, letter: i })
+            for p in ctl { if p.x > far.x { far = p } }
+            // Where a stroke runs out to the side it does not stop: it is drawn on into a horn.
+            for end in [0u64, 1u64] {
+                let tip = ctl[if end == 0 { 0 } else { ctl.len() - 1 }]
+                if tip.x < kx * 0.70 { continue }
+                let (p, a) = g.w.spot(g.w.blades[b], if end == 0 { 0.20 } else { 0.80 })
+                let head = if end == 0 { a + std.f32.PI } else { a }
+                let turn: f32 = if std.f32.sin(head) < 0.0 { 1.0 } else { -1.0 }
+                let long = (0.24 + 0.36 * figure(kind, u)) * g.r.range(0.8, 1.35)
+                let horn = g.sweep(Sweep { from: p, head, len: long, k0: turn * 0.9, k1: turn * g.r.range(-2.8, 0.6), w: w * 0.80, t0: t + 0.1, t1: t + 0.45 })
+                g.dress(horn, 0.18, 0.70, 1 + (g.cfg.growth * 14.0 / (n + 5).to_f32()).to_u64(), .Both, std.f32.min(0.16, 0.06 + h * 0.45))
+            }
+        }
+        if !c.strokes.is_empty() { belly.push(far) }
+        // An I is all stem; its serifs are the crossguard of a dagger.
+        if c.strokes.is_empty() {
+            for v in [-1.0f32, 1.0f32] {
+                let _ = g.through([P { x: -0.05, y: mid + v * ky * 0.4 }, P { x: 0.03, y: mid + v * ky * 0.84 }, P { x: kx * 0.6, y: mid + v * ky * 0.92 }, P { x: kx * 1.2, y: mid + v * ky * 1.3 }], w * 0.6, .Moon, t, t + 0.25)
+            }
+        }
+        y += h * 2.0
     }
-    move g.w
+    // Long crescents run down the outside from letter to letter and hold the sign together.
+    for i in 1..belly.len() {
+        let b = g.bow(belly[i - 1], belly[i], g.r.range(-0.30, -0.12), g.r.range(0.25, 0.55), std.num.clamp<f32>(0.026 - 0.0014 * n.to_f32(), 0.013, 0.022), 0.45, 0.8)
+        if n < 6 { g.dress(b, 0.25, 0.80, 1 + (g.cfg.growth * 1.6).to_u64(), .Left, 0.20) }
+    }
+    // Great horns at the head and at the foot.
+    for v in [-1.0f32, 1.0f32] {
+        let at = tall * 0.5 * v
+        let size = figure(kind, 0.5 + 0.5 * v)
+        let b = g.sweep(Sweep { from: P { x: 0.0, y: at * 0.86 }, head: v * g.r.range(0.35, 0.95), len: 0.52 + 0.34 * size, k0: v * -0.9, k1: v * g.r.range(2.0, 3.6), pow: 1.1, w: 0.032, t0: 0.5, t1: 0.95 })
+        g.dress(b, 0.12, 0.75, 2 + (g.cfg.growth * 2.5).to_u64(), if v > 0.0 { .Left } else { .Right }, 0.24)
+        let _ = g.sweep(Sweep { from: P { x: 0.0, y: at }, head: v * 1.25, len: 0.44, k0: v * 0.4, k1: v * -1.6, w: 0.020, t0: 0.6, t1: 1.0 })
+    }
+    move veins
 }

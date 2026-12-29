@@ -56,7 +56,6 @@ pub fn Reel.step(mut r: Reel, photo: Photo, bg: ui.Color, fire: Fire) needs { st
     let w = CLIP_W.to_f32() * 0.5
     let h = CLIP_H.to_f32() * 0.5
     let settled: u64 = 0
-    r.look.clock = t
     r.look.grown = if r.form_time > 0.0 { ramp(t / r.form_time, 0.0, 1.0) } else { 1.0 }
     let from = r.form_time
     for i in 0..r.done { from += r.times[i] }

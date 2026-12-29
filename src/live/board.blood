@@ -27,10 +27,6 @@ pub struct Look {
     pal: Palette
     /// The ink runs through the body from 0 to 1.
     grown: f32 = 1.0
-    charge: f32 = 0.0
-    clock: f32 = 0.0
-    /// Swells the whole body a hair; for breathing.
-    breath: f32 = 0.0
     /// How far the fire has climbed; below 0 there is none.
     front: f32 = -1.0
 }
@@ -72,7 +68,7 @@ pub struct Board {
     ny: u64 = 0
     tiles: Vec<Tile> = []
     flow: f32 = -1.0
-    /// When the ink reaches each spot, on a grid of 2 points; built only for growth, pulse and fire.
+    /// When the ink reaches each spot, on a grid of 2 points; built only for growth and fire.
     timed: bool = false
     tw: u64 = 0
     th: u64 = 0
@@ -159,7 +155,7 @@ pub fn Board.update(mut b: Board, d: Design, flow: f32, settled: u64, look: Look
     b.painted = 0
     let changed = b.sort_blades(d, flow, settled)
     if changed { b.timed = false }
-    let wants_time = look.grown < 1.0 || look.charge > 0.0 || look.front >= 0.0
+    let wants_time = look.grown < 1.0 || look.front >= 0.0
     let web_pt = web(flow) * v.web * v.k
     if changed {
         let live = settled < d.bounds.len()
@@ -589,12 +585,10 @@ priv fn Tile.shade(mut t: Tile, v: View, look: Look, ink: Inkwell, times: [f32],
     let step = 4 * z
     let zf = z.to_f32()
     let liquid = look.line is .Liquid
-    let timed = look.grown < 1.0 || look.charge > 0.0 || look.front >= 0.0
-    let plain = look.line is .Solid && !timed && look.breath == 0.0
+    let timed = look.grown < 1.0 || look.front >= 0.0
+    let plain = look.line is .Solid && !timed
     let left = (t.x * CELLS).to_f32()
     let top = (t.y * CELLS).to_f32()
-    let beat = look.clock * 0.42
-    let pulse = (beat - std.f32.floor(beat)) * 1.7 - 0.3
     let page = std.mem.replace(mut t.px, [])
     let out: [u8] = page.items.slice_mut(0, page.len())
     // The reflection's slow swell at every block corner, shared by the blocks around it.
@@ -612,7 +606,7 @@ priv fn Tile.shade(mut t: Tile, v: View, look: Look, ink: Inkwell, times: [f32],
             }
         }
     }
-    let quiet = liquid && !timed && look.breath == 0.0
+    let quiet = liquid && !timed
     for bj in 0..BLOCKS { for bi in 0..BLOCKS {
         let b = bj * BLOCKS + bi
         let at = (bj * step * wide + bi * step) * 4
@@ -638,8 +632,6 @@ priv fn Tile.shade(mut t: Tile, v: View, look: Look, ink: Inkwell, times: [f32],
         }
         // Slow things are worked out at the block's corners and slid between them.
         let s: [f32; 4] = [0.0; 4]
-        let mx: [f32; 4] = [0.0; 4]
-        let my: [f32; 4] = [0.0; 4]
         let tm: [f32; 4] = [0.0; 4]
         for q in 0..4u64 {
             let x = left + (bi * 4 + (q % 2) * 4).to_f32()
@@ -651,8 +643,6 @@ priv fn Tile.shade(mut t: Tile, v: View, look: Look, ink: Inkwell, times: [f32],
                 let gy = bj + q / 2
                 s[q] = wave[gy * 33 + gx]
             }
-            mx[q] -= (x - v.x) * look.breath
-            my[q] -= (y - v.y) * look.breath
             if look.front >= 0.0 { tm[q] = catches(ux, uy, grid_at(times, tw, th, x, y)) } else if timed { tm[q] = grid_at(times, tw, th, x, y) }
         }
         let inv = 1.0 / step.to_f32()
@@ -665,8 +655,8 @@ priv fn Tile.shade(mut t: Tile, v: View, look: Look, ink: Inkwell, times: [f32],
                 let w1 = fx - w3
                 let w2 = fy - w3
                 let w0 = 1.0 - fx - w2
-                let x = (bi * 4 + PAD).to_f32() + fx * 4.0 + mx[0] * w0 + mx[1] * w1 + mx[2] * w2 + mx[3] * w3
-                let y = (bj * 4 + PAD).to_f32() + fy * 4.0 + my[0] * w0 + my[1] * w1 + my[2] * w2 + my[3] * w3
+                let x = (bi * 4 + PAD).to_f32() + fx * 4.0
+                let y = (bj * 4 + PAD).to_f32() + fy * 4.0
                 let ix = std.num.clamp<f32>(x, 1.0, 141.0)
                 let iy = std.num.clamp<f32>(y, 1.0, 141.0)
                 let i = ix.to_u64()
@@ -695,10 +685,6 @@ priv fn Tile.shade(mut t: Tile, v: View, look: Look, ink: Inkwell, times: [f32],
                             let half = 0.68 + 0.55 * std.f32.max(q, 0.0)
                             body = ui.clamp01(0.5 + (half - std.f32.abs(d)) * zf) * shown
                         }
-                    }
-                    if look.charge > 0.0 {
-                        let e = when - pulse
-                        fill = blend(fill, ink.hot, look.charge * (0.04 + 0.90 * ui.clamp01(1.0 - e * e * 48.0)))
                     }
                     if look.front >= 0.0 {
                         let left = when - look.front

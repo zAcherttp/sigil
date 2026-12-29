@@ -106,13 +106,14 @@ priv fn opened(o: Opts) -> State {
         s.grown = 1.0
         if o.mend { let off = on(mut s, .Mend, ui.Cmds.new<Msg>()); let _ = off.len() }
     } else if !o.at.is_empty() {
-        s.rite = Ritual { phase: .Ask, word: o.word.clone() }
-        if o.at != "ask" { s.rite.begin() }
+        s.rite = Ritual { phase: .Ask }
+        s.rite.say(o.word.clone())
+        if o.at != "ask" { s.rite.begin(s.own) }
         match o.at {
-            "strike" => s.rite.t = 1.1
-            "trace" => { s.rite.go(.Trace); s.rite.t = 2.3 }
-            "rise" => { s.rite.go(.Rise); s.rite.t = 2.4 }
-            "charged" => { s.rite.go(.Charged); s.rite.t = 2.0; s.clock = 0.8 }
+            "strike" => s.rite.t = 0.1
+            "bind" => s.rite.step(9.0)
+            "glow" => s.rite.go(.Charged)
+            "charged" => { s.rite.go(.Charged); s.rite.t = 0.35 + SPELL * survivors(s.rite.glyphs).len().to_f32() }
             "burn" => s.rite.ignite()
             _ => {}
         }

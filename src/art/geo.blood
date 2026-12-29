@@ -59,8 +59,8 @@ pub enum Prof { Moon, Horn, Hook, Rope, Limb }
 pub fn Prof.at(p: Prof, u: f32) -> f32 {
     let k = ui.clamp01(1.0 - u)
     match p {
-        // A crescent: fat belly, two needles.
-        .Moon => std.f32.pow(std.f32.sin(std.f32.PI * ui.clamp01(u)), 1.25)
+        // A crescent: fat belly, two needles. The sine of pi comes out a hair below 0, which has no power.
+        .Moon => std.f32.pow(std.f32.max(std.f32.sin(std.f32.PI * ui.clamp01(u)), 0.0), 1.25)
         // Rooted wide, drawn out to a long needle.
         .Horn => 0.55 * std.f32.pow(k, 1.9) + 0.45 * std.f32.pow(k, 0.7) + 0.16 * std.f32.sin(std.f32.PI * k * k)
         // Keeps its body round the bend, then closes fast.

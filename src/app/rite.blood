@@ -1,9 +1,14 @@
-/// Ritual mode on screen: the prompt, the strike, the trace across the wheel, the rising sigil, the
-/// charge, and the burning.
+/// Binding on screen: the words written in metal as they are typed, the struck letters draining out
+/// of them, the rest breaking into one sign, the word glowing inside it, and the burning.
 namespace sigil
 
 @derive(Copy, Eq)
-pub enum Phase { Off, Ask, Strike, Trace, Rise, Charged, Burn }
+pub enum Phase { Off, Ask, Strike, Bind, Charged, Burn }
+
+/// Seconds the struck letters take to go.
+const STRIKE: f32 = 0.95
+/// How far the row of letters reaches either side of the middle.
+const ROOM: f32 = 1.12
 
 pub struct Ritual {
     phase: Phase = .Off
@@ -11,28 +16,51 @@ pub struct Ritual {
     t: f32 = 0.0
     word: str = ""
     glyphs: Vec<Glyph> = []
+    /// The letters that stay, in metal, and the struck ones, which are only veins.
+    row: Design = Design {}
+    struck: Work = Work {}
     art: Design = Design {}
+    /// The letters inside `art`, in reading order.
+    veins: Vec<Vein> = []
     flow: f32 = 0.5
+    crack: Option<Crack> = Option.None
     fire: Fire = Fire {}
     /// Set once something has been burned.
     done: bool = false
+    /// The picture has to be made again.
+    fresh: bool = true
 }
 
-pub fn Phase.lasts(p: Phase) -> f32 { match p { .Strike => 2.6, .Trace => 3.4, .Rise => 4.6, .Burn => BURN_TIME + 2.6, _ => 0.0 } }
+pub fn Phase.lasts(p: Phase) -> f32 {
+    match p { .Strike => STRIKE, .Bind => Break.Rupture.lasts(), .Burn => BURN_TIME + 2.6, _ => 0.0 }
+}
 
-pub fn Ritual.go(mut r: Ritual, p: Phase) { r.phase = p; r.t = 0.0 }
+pub fn Ritual.go(mut r: Ritual, p: Phase) { r.phase = p; r.t = 0.0; r.fresh = true }
+
+/// Takes in the words as typed so far.
+pub fn Ritual.say(mut r: Ritual, move word: str) {
+    r.word = move word
+    r.glyphs = strike(r.word)
+    let (row, struck) = inscribe(r.word, r.glyphs, ROOM)
+    r.row = move row
+    r.struck = move struck
+    r.fresh = true
+}
 
 pub fn Ritual.step(mut r: Ritual, dt: f32) {
     if r.phase is .Off { return }
     r.t += dt
     if r.phase is .Burn { r.fire.step(dt) }
+    if (move std.mem.replace(mut r.crack, .None)) is .Some(c) { c.t = r.t; r.crack = .Some(move c) }
     if r.phase.lasts() == 0.0 || r.t < r.phase.lasts() { return }
     match r.phase {
-        .Strike => r.go(.Trace)
-        .Trace => r.go(.Rise)
-        .Rise => r.go(.Charged)
+        .Strike => {
+            r.crack = .Some(Crack.new(r.row, r.art, word_seed(r.glyphs)))
+            r.go(.Bind)
+        }
+        .Bind => { r.crack = .None; r.go(.Charged) }
         // The words go with the ash; that is the point.
-        .Burn => { r.word = ""; r.glyphs = []; r.art = Design {}; r.fire = Fire {}; r.done = true; r.go(.Ask) }
+        .Burn => { let gone = Ritual { phase: .Ask, done: true }; r = move gone }
         _ => {}
     }
 }
@@ -42,186 +70,121 @@ pub fn Ritual.ignite(mut r: Ritual) {
     r.go(.Burn)
 }
 
-pub fn Ritual.begin(mut r: Ritual) {
-    let glyphs = strike(r.word)
-    if glyphs.is_empty() { return }
-    let cfg = word_cfg(glyphs)
-    r.art = build(cfg, glyphs, [])
+/// Binds the words, with thorns of the hand's `own` when there are any.
+pub fn Ritual.begin(mut r: Ritual, own: Vec<Thorn>) {
+    if r.glyphs.is_empty() { return }
+    let cfg = word_cfg(r.glyphs)
+    r.art = build_with(cfg, r.glyphs, [], own)
+    r.veins = veins_of(r.glyphs, cfg, own)
     r.flow = cfg.flow
-    r.glyphs = move glyphs
     r.go(.Strike)
 }
 
-priv fn letter(ix: u64) -> str {
-    let all = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    all[ix..ix + 1].clone()
+/// Where everything in the ritual sits in a window of `vp`.
+pub fn rite_pose(vp: ui.Size) -> Pose {
+    let p = stage_pose(vp.w, vp.h)
+    Pose { x: p.x, y: p.y - 24.0, k: std.f32.min(p.k - 30.0, vp.w * 0.5 / (ROOM + 0.14)) }
 }
 
-/// `text` centred on `x`, `y`.
-priv fn text_at(mut v: ui.View<Msg>, key: str, text: str, x: f32, y: f32, size: f32, face: u8, ink: ui.Color) {
-    if ink.a <= 0.01 { return }
-    let w: f32 = size * 2.4 * std.f32.max(text.len().to_f32() * 0.5, 1.0)
-    let h: f32 = size * 1.5
-    let st = v.style(ui.Style { color: .Some(ink), font: ui.Font.aligned(size, face, .Center) })
-    v.col(key, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.f32.max(x - w * 0.5, 0.0), top: std.f32.max(y - h * 0.5, 0.0), right: 0.0, bottom: 0.0 } }) { mut v =>
-        v.text_box("t", text, .Fixed { pt: w }, .Fixed { pt: h }, st)
+/// Where `p` shows on the stage, `drop` points lower.
+priv fn Pose.at(o: Pose, p: P, drop: f32) -> P { P { x: o.x + p.x * o.k, y: o.y + p.y * o.k + drop } }
+
+/// Lays blade `b` of `w` on the stage as a red vein, drawn from its start to `to`, `heavy` as wide
+/// as the blade itself.
+priv fn vein(w: Work, b: Blade, pose: Pose, to: f32, heavy: f32, drop: f32, ink: ui.Color, mut out: Vec<Seg>) {
+    if ink.a <= 0.01 || to <= 0.0 { return }
+    let n = ((b.n - 1).to_f32() * ui.clamp01(to)).to_u64()
+    let i: u64 = 0
+    while i < n {
+        let j = std.num.min<u64>(i + 3, n)
+        let a = w.pts[b.at + i]
+        let c = w.pts[b.at + (i + j) / 2]
+        let e = w.pts[b.at + j]
+        let wide = std.f32.min(b.radius((i + j).to_f32() * 0.5 / (b.n - 1).to_f32()) * pose.k * 2.0, 7.0) * heavy
+        out.push(Seg { a: pose.at(a, drop), c: pose.at(c, drop), b: pose.at(e, drop), w: std.f32.max(wide, 0.7), ink })
+        i = j
     }
 }
 
 pub fn draw_ritual(s: State, mut v: ui.View<Msg>, vp: ui.Size) {
     let r = s.rite
     let pal = Skin.Void.palette()
-    let pose = stage_pose(vp.w, vp.h)
+    let red = chrome()
+    let pose = rite_pose(vp)
     v.key(.Escape, ui.Mods {}, .Leave)
     let bg = v.style(ui.Style { bg: .Some(pal.bg), clip_children: true })
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
-        if r.phase is .Rise || r.phase is .Charged || r.phase is .Burn { s.board.show(mut v) }
-        let wheel_ink = match r.phase {
-            .Ask => 0.30
-            .Strike => 0.30 + 0.3 * ramp(r.t, 1.6, 2.6)
-            .Trace => 0.60
-            .Rise => 0.60 * (1.0 - ramp(r.t, 0.3, 2.2))
-            _ => 0.0f32
+        s.board.show(mut v)
+        let segs: Vec<Seg> = []
+        if r.phase is .Ask || r.phase is .Strike {
+            // Struck letters have no flesh. When the binding starts they drain away, one by one.
+            let many = std.num.max<u64>(r.struck.blades.len(), 1).to_f32()
+            for i in 0..r.struck.blades.len() {
+                let late = 0.35 * i.to_f32() / many
+                let gone = if r.phase is .Strike { ramp(r.t, 0.05 + late, 0.45 + late) } else { 0.0 }
+                vein(r.struck, r.struck.blades[i], pose, 1.0, 0.55 * (1.0 - gone), 30.0 * gone * gone, red.ink.with_alpha(0.85 * (1.0 - gone)), mut segs)
+            }
         }
-        if wheel_ink > 0.0 { wheel(mut v, vp, pose, pal, wheel_ink, s.clock, r.phase is .Ask) }
+        if r.phase is .Charged { r.glow(pose, red, mut segs) }
+        v.stack("veins", ui.Box.fill()) { mut v => paint(mut v, segs, vp) }
 
-        match r.phase {
-            .Ask => ask(r, mut v, vp, pal)
-            .Strike | .Trace => letters(r, mut v, vp, pose, pal)
-            _ => {}
-        }
-        if r.phase is .Trace || r.phase is .Rise { trace(r, mut v, vp, pose, pal) }
+        if r.phase is .Ask { ask(r, mut v, vp, red) }
         if r.phase is .Charged {
-            v.col("choose", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Center, pad: ui.Insets.all(26.0) }) { mut v =>
-                v.row("two", ui.Box { w: .Fixed { pt: 300.0 }, gap: 10.0 }) { mut v =>
-                    act(mut v, chrome(), "keep", "Keep it", false, .Keep)
-                    act(mut v, chrome(), "burn", "Burn it", false, .Burn)
+            v.col("choose", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Center, pad: ui.Insets.all(22.0) }) { mut v =>
+                v.row("two", ui.Box { w: .Fixed { pt: 300.0 }, gap: 10.0, align: .Center }) { mut v =>
+                    act(mut v, red, "keep", "Keep it", true, .Keep)
+                    act(mut v, red, "burn", "Burn it", false, .Burn)
                 }
             }
         }
         if !(r.phase is .Burn) {
             v.row("out", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets.all(20.0) }) { mut v =>
-                let st = v.style(ui.Style { color: .Some(pal.soft), hover_color: .Some(pal.ink), bg: .Some(ui.Color.clear()), font: ui.Font.sized(13.0, ui.FACE_MEDIUM), pad: ui.Insets.xy(8.0, 6.0) })
+                let st = v.style(ui.Style { color: .Some(red.soft), hover_color: .Some(red.text), bg: .Some(ui.Color.clear()), font: ui.Font.sized(13.0, ui.FACE_MEDIUM), pad: ui.Insets.xy(8.0, 6.0) })
                 v.button_box("leave", "Leave", .Hug, .Hug, st, .Leave)
             }
         }
     }
 }
 
+/// Seconds from one letter lighting up to the next.
+pub const SPELL: f32 = 0.42
+
+/// The word shows itself: each letter lights up inside the metal in turn, from the top down, then all
+/// of them fade and it starts over.
+priv fn Ritual.glow(r: Ritual, pose: Pose, pal: Palette, mut out: Vec<Seg>) {
+    if r.veins.is_empty() { return }
+    let count = survivors(r.glyphs).len().to_f32()
+    let spoken = count * SPELL
+    let round = spoken + 2.4
+    let t = r.t - 0.35
+    if t < 0.0 { return }
+    t = t - std.f32.floor(t / round) * round
+    let fade = 1.0 - ramp(t, spoken + 0.7, spoken + 1.7)
+    for q in r.veins {
+        let on = t - q.letter.to_f32() * SPELL
+        let b = r.art.work.blades[q.blade]
+        let to = ramp(on, 0.0, SPELL * 1.2)
+        vein(r.art.work, b, pose, to, 1.25, 0.0, pal.ink.with_alpha(0.30 * fade), mut out)
+        vein(r.art.work, b, pose, to, 0.52, 0.0, pal.ink.with_alpha(fade), mut out)
+    }
+}
+
 priv fn ask(r: Ritual, mut v: ui.View<Msg>, vp: ui.Size, pal: Palette) {
-    let h1 = v.style(ui.Style { color: .Some(pal.ink), font: ui.Font.aligned(34.0, ui.FACE_USER, .Center) })
-    let sub = v.style(ui.Style { color: .Some(pal.soft), font: ui.Font.aligned(13.5, ui.FACE_REGULAR, .Center) })
+    let h1 = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.aligned(30.0, ui.FACE_USER, .Center) })
     let box = v.style(ui.Style {
-        bg: .Some(ui.Color.from_rgb(0x111114, 1.0)), color: .Some(pal.ink), border_w: 1.0, border: .Some(ui.Color.mix_srgb(pal.bg, pal.ink, 0.35))
-        radius: 3.0, pad: ui.Insets.xy(14.0, 10.0), font: ui.Font.sized(17.0, ui.FACE_REGULAR)
+        bg: .Some(pal.panel), color: .Some(pal.text), border_w: 1.0, border: .Some(ui.Color.mix_srgb(pal.bg, pal.ink, 0.45))
+        radius: 3.0, pad: ui.Insets.xy(14.0, 9.0), font: ui.Font.sized(15.0, ui.FACE_REGULAR)
     })
-    v.col("ask", ui.Box { w: .Fill, h: .Fill, justify: .Center, align: .Center, pad: ui.Insets { left: std.f32.max((vp.w - 500.0) * 0.5, 0.0), top: 0.0, right: std.f32.max((vp.w - 500.0) * 0.5, 0.0), bottom: 0.0 } }) { mut v =>
+    let side = std.f32.max((vp.w - 460.0) * 0.5, 16.0)
+    v.col("ask", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: side, top: vp.h * 0.13, right: side, bottom: 36.0 } }) { mut v =>
         v.text_box("h", if r.done { "It is done. Forget it." } else { "What do you want?" }, .Fill, .Hug, h1)
-        v.spacer("s1", .Fill, .Fixed { pt: 16.0 })
-        v.field("word", "Your intention", r.word, ui.FieldSpec { h: .Fixed { pt: 46.0 }, style: box }) { move w => Msg.Word(move w) }
-        v.on_key(.Enter, ui.Mods {}, .Begin)
-        v.spacer("s2", .Fill, .Fixed { pt: 12.0 })
-        v.text_box("p", "Vowels and repeated letters are struck out. The rest become the line.", .Fill, .Hug, sub)
-        v.spacer("s3", .Fill, .Fixed { pt: 16.0 })
-        v.row("go", ui.Box { w: .Fill, justify: .Center }) { mut v =>
-            v.row("in", ui.Box { w: .Fixed { pt: 160.0 } }) { mut v => act(mut v, chrome(), "begin", "Bind", true, .Begin) }
-        }
-    }
-}
-
-/// Three rings of letters, ticked like a dial.
-priv fn wheel(mut v: ui.View<Msg>, vp: ui.Size, pose: Pose, pal: Palette, a: f32, clock: f32, prompt: bool) {
-    v.canvas("wheel", vp) { mut c, _ =>
-        let mid = ui.canvas.Pt.new(pose.x, pose.y)
-        let hair = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.mix_srgb(pal.bg, pal.ink, a * 0.55) }
-        let rads: [f32; 4] = [0.11, 0.39, 0.70, 1.0]
-        for i in 0..4u64 {
-            let spin = clock * (if i % 2 == 0 { 0.05 } else { -0.04 })
-            for q in 0..4u64 {
-                let a0 = spin + q.to_f32() * std.f32.HALF_PI
-                c.arc(mid, rads[i] * pose.k, a0 + 0.06, a0 + 1.50, hair)
+        v.spacer("s1", .Fill, .Fill)
+        v.row("in", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, gap: 10.0 }) { mut v =>
+            v.col("w", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.field("word", "Your intention", r.word, ui.FieldSpec { h: .Fixed { pt: 40.0 }, style: box }) { move w => Msg.Word(move w) }
             }
-        }
-        for i in 0..60u64 {
-            let t = clock * -0.04 + i.to_f32() * std.f32.TAU / 60.0
-            let long: f32 = if i % 5 == 0 { 0.045 } else { 0.018 }
-            let (y, x) = std.f32.sin_cos(t)
-            let r0 = pose.k * 1.012
-            let r1 = pose.k * (1.012 + long)
-            c.line(ui.canvas.Pt.new(pose.x + x * r0, pose.y + y * r0), ui.canvas.Pt.new(pose.x + x * r1, pose.y + y * r1), hair)
+            v.on_key(.Enter, ui.Mods {}, .Begin)
+            v.col("b", ui.Box { w: .Fixed { pt: 110.0 }, h: .Fill }) { mut v => act(mut v, pal, "begin", "Bind", true, .Begin) }
         }
     }
-    // The inner ring would sit behind the prompt.
-    for i in (if prompt { 3u64 } else { 0u64 })..26u64 {
-        let p = wheel_at(i)
-        text_at(mut v, "w${i}", letter(i), pose.x + p.x * pose.k, pose.y + p.y * pose.k, 15.0, ui.FACE_USER, pal.ink.with_alpha(a * 0.6))
-    }
-}
-
-/// The intention, struck through, closing ranks, then flying to its places on the wheel.
-priv fn letters(r: Ritual, mut v: ui.View<Msg>, vp: ui.Size, pose: Pose, pal: Palette) {
-    let n = r.glyphs.len()
-    let kept_n = survivors(r.glyphs).len()
-    let gap = std.f32.min(46.0, (vp.w - 120.0) / n.to_f32())
-    let gap2 = std.f32.min(56.0, (vp.w - 120.0) / kept_n.to_f32())
-    let size = std.num.clamp<f32>(gap * 0.86, 9.0, 40.0)
-    let clock = if r.phase is .Strike { r.t } else { 9.0 }
-    let cuts: Vec<Seg> = []
-    let k: u64 = 0
-    for i in 0..n {
-        let g = r.glyphs[i]
-        let x0 = vp.w * 0.5 + (i.to_f32() - (n - 1).to_f32() * 0.5) * gap
-        let at = 0.45 + 0.9 * i.to_f32() / n.to_f32()
-        if g.kept {
-            let x1 = vp.w * 0.5 + (k.to_f32() - (kept_n - 1).to_f32() * 0.5) * gap2
-            let x = lerp(x0, x1, ramp(clock, 1.75, 2.45))
-            let y = vp.h * 0.5
-            if r.phase is .Trace {
-                let f = ramp(r.t, 0.05 * k.to_f32(), 0.9 + 0.05 * k.to_f32())
-                let q = wheel_at(g.ix)
-                x = lerp(x, pose.x + q.x * pose.k, f)
-                y = lerp(y, pose.y + q.y * pose.k, f)
-                text_at(mut v, "g${i}", letter(g.ix), x, y, lerp(size, 21.0, f), ui.FACE_USER, pal.ink)
-            } else {
-                text_at(mut v, "g${i}", letter(g.ix), x, y, size, ui.FACE_USER, pal.ink)
-            }
-            k += 1
-        } else if r.phase is .Strike {
-            let gone = ramp(clock, at + 0.25, at + 0.75)
-            text_at(mut v, "g${i}", letter(g.ix), x0, vp.h * 0.5 + gone * 26.0, size, ui.FACE_USER, pal.hot.with_alpha(1.0 - gone))
-            let cut = ramp(clock, at, at + 0.16)
-            if cut > 0.0 && gone < 1.0 {
-                let a = P { x: x0 - size * 0.5, y: vp.h * 0.5 + size * 0.34 }
-                let b = P { x: x0 + size * 0.5, y: vp.h * 0.5 - size * 0.34 }
-                let e = P.lerp(a, b, cut)
-                cuts.push(Seg { a, c: P.lerp(a, e, 0.5), b: e, w: 2.4 * (1.0 - gone), ink: pal.hot })
-            }
-        }
-    }
-    v.stack("cuts", ui.Box.fill()) { mut v => paint(mut v, cuts, vp) }
-}
-
-/// The line drawn from letter to letter, fading as the sigil takes over.
-priv fn trace(r: Ritual, mut v: ui.View<Msg>, vp: ui.Size, pose: Pose, pal: Palette) {
-    let keep = survivors(r.glyphs)
-    let run = if r.phase is .Trace { ramp(r.t, 1.3, 3.2) } else { 1.0 }
-    let fade = if r.phase is .Rise { 1.0 - ramp(r.t, 0.4, 2.0) } else { 1.0 }
-    if run <= 0.0 || fade <= 0.0 { return }
-    let ink = ui.Color.mix_srgb(pal.bg, pal.hot, fade)
-    let total: f32 = 0.0
-    for i in 1..keep.len() { total += P.dist(wheel_at(keep[i - 1]), wheel_at(keep[i])) }
-    let left = total * run
-    let segs: Vec<Seg> = []
-    for i in 1..keep.len() {
-        let a = wheel_at(keep[i - 1])
-        let b = wheel_at(keep[i])
-        let d = P.dist(a, b)
-        let e = P.lerp(a, b, ui.clamp01(left / std.f32.max(d, 0.001)))
-        let a2 = P { x: pose.x + a.x * pose.k, y: pose.y + a.y * pose.k }
-        let e2 = P { x: pose.x + e.x * pose.k, y: pose.y + e.y * pose.k }
-        segs.push(Seg { a: a2, c: P.lerp(a2, e2, 0.5), b: e2, w: 2.0, ink })
-        left -= d
-        if left <= 0.0 { break }
-    }
-    v.stack("trace", ui.Box.fill()) { mut v => paint(mut v, segs, vp) }
 }

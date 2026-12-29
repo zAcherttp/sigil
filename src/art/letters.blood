@@ -1,0 +1,148 @@
+/// Roman capitals cut from blades: hung in a row to be read, or strung down one spine to be hidden.
+namespace sigil
+
+/// One stroke of a letter: y runs from -1 at the cap line to 1 at the foot, x from 0 at the stem.
+pub struct Stroke { pts: Vec<P>, w: f32 }
+
+/// A capital. An even one is given as its right half only; `stem` is whether it stands on x = 0.
+pub struct Capital { even: bool, stem: bool, strokes: Vec<Stroke> }
+
+const THICK: f32 = 1.0
+const HAIR: f32 = 0.62
+
+priv fn curve(w: f32, xy: [(f32, f32)]) -> Stroke {
+    let pts: Vec<P> = []
+    for q in xy { let (x, y) = q; pts.push(P { x, y }) }
+    Stroke { pts: move pts, w }
+}
+
+/// Letter `ix`, 0 for A.
+pub fn capital(ix: u64) -> Capital {
+    let bowl = curve(THICK, [(-0.12, -0.92), (0.30, -1.0), (0.78, -0.84), (0.86, -0.46), (0.52, -0.08), (-0.10, 0.02)])
+    let round = curve(THICK, [(0.98, -0.42), (0.84, -0.84), (0.52, -1.02), (0.18, -0.72), (0.04, 0.0), (0.18, 0.72), (0.54, 1.02), (0.86, 0.84), (1.04, 0.38)])
+    let half = curve(THICK, [(-0.16, -1.04), (0.20, -1.0), (0.66, -0.66), (0.82, 0.0), (0.66, 0.66), (0.20, 1.0), (-0.16, 1.04)])
+    let top = curve(HAIR, [(-0.18, -0.92), (0.30, -0.94), (0.78, -0.92), (1.02, -0.52)])
+    let mid = curve(HAIR, [(-0.18, -0.02), (0.24, -0.04), (0.62, -0.08), (0.80, 0.18)])
+    let foot = curve(HAIR, [(-0.18, 0.92), (0.30, 0.94), (0.80, 0.90), (1.06, 0.42)])
+    let (even, stem, strokes): (bool, bool, Vec<Stroke>) = match ix {
+        0 => (true, false, [curve(THICK, [(-0.10, -1.35), (0.06, -0.92), (0.44, 0.10), (0.80, 1.0), (1.02, 1.20)]), curve(HAIR, [(-0.30, 0.30), (0.0, 0.24), (0.34, 0.26), (0.72, 0.40)])])
+        1 => (false, true, [move bowl, curve(THICK, [(-0.10, -0.08), (0.40, -0.06), (0.92, 0.14), (0.98, 0.56), (0.60, 0.96), (-0.12, 0.96)])])
+        2 => (false, false, [move round])
+        3 => (false, true, [curve(THICK, [(-0.14, -0.94), (0.36, -0.98), (0.86, -0.62), (0.98, 0.0), (0.86, 0.62), (0.36, 0.98), (-0.14, 0.94)])])
+        4 => (false, true, [move top, move mid, move foot])
+        5 => (false, true, [move top, move mid])
+        6 => (false, false, [move round, curve(THICK, [(0.84, -0.06), (0.84, 0.24), (0.84, 0.70), (0.90, 1.22)]), curve(HAIR, [(0.44, 0.10), (0.70, 0.16), (0.96, 0.14), (1.22, 0.02)])])
+        7 => (true, false, [curve(THICK, [(0.72, -1.40), (0.72, -0.90), (0.72, 0.0), (0.72, 0.90), (0.72, 1.40)]), curve(HAIR, [(-0.30, 0.06), (0.0, 0.0), (0.40, 0.0), (0.92, -0.10)])])
+        8 => (true, true, [])
+        9 => (false, false, [curve(THICK, [(0.62, -1.36), (0.62, -0.90), (0.62, 0.0), (0.60, 0.66), (0.36, 1.10), (0.0, 1.06), (-0.06, 0.74)])])
+        10 => (false, true, [curve(HAIR, [(1.10, -1.16), (0.80, -0.86), (0.36, -0.28), (-0.08, 0.16)]), curve(THICK, [(0.12, -0.18), (0.40, 0.18), (0.78, 0.80), (1.18, 1.14)])])
+        11 => (false, true, [move foot])
+        12 => (true, false, [curve(THICK, [(0.80, -1.30), (0.80, -0.90), (0.84, 0.0), (0.90, 0.90), (0.98, 1.34)]), curve(HAIR, [(0.92, -1.16), (0.70, -0.80), (0.34, 0.06), (0.0, 0.72), (-0.10, 1.0)])])
+        13 => (false, true, [curve(THICK, [(-0.10, -1.16), (0.10, -0.80), (0.48, 0.0), (0.84, 0.80), (0.96, 1.20)]), curve(HAIR, [(0.88, -1.40), (0.88, -0.90), (0.88, 0.0), (0.88, 0.60), (0.90, 1.06)])])
+        14 => (true, false, [move half])
+        15 => (false, true, [move bowl])
+        16 => (true, false, [move half, curve(HAIR, [(0.10, 0.36), (0.36, 0.66), (0.72, 1.04), (1.16, 1.12)])])
+        17 => (false, true, [move bowl, curve(THICK, [(0.22, -0.06), (0.46, 0.26), (0.80, 0.84), (1.20, 1.14)])])
+        18 => (false, false, [curve(THICK, [(0.92, -0.44), (0.80, -0.84), (0.48, -1.02), (0.14, -0.80), (0.18, -0.34), (0.54, -0.02), (0.88, 0.32), (0.88, 0.80), (0.52, 1.04), (0.16, 0.86), (0.02, 0.42)])])
+        19 => (true, true, [curve(HAIR, [(-0.24, -0.96), (0.0, -0.94), (0.56, -0.96), (0.88, -0.90), (1.06, -0.48)])])
+        20 => (true, false, [curve(THICK, [(0.74, -1.40), (0.74, -0.90), (0.74, 0.0), (0.66, 0.62), (0.30, 1.0), (-0.16, 1.06)])])
+        21 => (true, false, [curve(THICK, [(1.02, -1.22), (0.82, -0.94), (0.42, 0.06), (0.04, 1.0), (-0.06, 1.34)])])
+        22 => (true, false, [curve(THICK, [(1.12, -1.22), (0.96, -0.92), (0.72, 0.10), (0.50, 0.98), (0.44, 1.26)]), curve(HAIR, [(0.54, 1.10), (0.38, 0.60), (0.12, -0.20), (-0.06, -0.62)])])
+        23 => (true, false, [curve(THICK, [(1.06, -1.22), (0.76, -0.88), (0.0, 0.0), (-0.20, 0.24)]), curve(THICK, [(-0.20, -0.24), (0.0, 0.0), (0.76, 0.88), (1.06, 1.22)])])
+        24 => (true, false, [curve(THICK, [(1.06, -1.22), (0.78, -0.90), (0.30, -0.22), (0.0, 0.14), (-0.10, 0.32)]), curve(THICK, [(0.0, -0.20), (0.0, 0.20), (0.0, 0.80), (0.0, 1.35)])])
+        _ => (false, false, [curve(HAIR, [(-0.06, -0.46), (0.08, -0.90), (0.50, -0.94), (0.98, -1.0)]), curve(THICK, [(1.04, -1.12), (0.86, -0.80), (0.46, 0.04), (0.10, 0.80), (-0.10, 1.12)]), curve(HAIR, [(-0.02, 0.98), (0.46, 0.94), (0.92, 0.90), (1.04, 0.44)])])
+    }
+    Capital { even, stem, strokes: move strokes }
+}
+
+/// How wide letter `ix` stands in a row, for a height of 2.
+priv fn wide(c: Capital) -> f32 { if c.strokes.is_empty() { 0.80 } else if c.even { 1.66 } else { 1.44 } }
+
+/// Writes capital `c` with its middle at `at` and its cap height `2 * h`.
+priv fn Gen.write(mut g: Gen, c: Capital, at: P, h: f32) {
+    let k = h * 1.06
+    // Even letters are drawn by halves about the middle, the rest from their stem.
+    let x0 = at.x - (if c.even { 0.0 } else { 0.46 * k })
+    if c.stem {
+        let _ = g.stroke([P { x: x0, y: at.y - h * 1.42 }, P { x: x0, y: at.y - h * 0.9 }, P { x: x0, y: at.y }, P { x: x0, y: at.y + h * 0.9 }, P { x: x0, y: at.y + h * 1.42 }], h * 0.135, .Moon)
+        for y in [-1.0f32, 1.0f32] {
+            for side in [-1.0f32, 1.0f32] {
+                if !c.strokes.is_empty() && side > 0.0 { continue }
+                let _ = g.stroke([P { x: x0 + side * h * 0.50, y: at.y + y * h * 1.04 }, P { x: x0 + side * h * 0.20, y: at.y + y * h * 0.92 }, P { x: x0, y: at.y + y * h * 0.60 }, P { x: x0, y: at.y + y * h * 0.2 }], h * 0.06, .Moon)
+            }
+        }
+    }
+    for s in c.strokes {
+        for side in [1.0f32, -1.0f32] {
+            if side < 0.0 && !c.even { continue }
+            let pts: Vec<P> = []
+            let kx = if c.even { k * 0.78 } else { k * 0.92 }
+            for p in s.pts { pts.push(P { x: x0 + side * p.x * kx, y: at.y + p.y * h }) }
+            let _ = g.stroke(pts.view_of(), h * 0.125 * s.w, .Moon)
+        }
+    }
+}
+
+/// What a line of `text` holds: its letters, with None for a space.
+priv fn read_line(text: str) -> Vec<Option<u64>> {
+    let out: Vec<Option<u64>> = []
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c >= 'a' && c <= 'z' { out.push(.Some((c - 'a').to_u64())) }
+        else if c >= 'A' && c <= 'Z' { out.push(.Some((c - 'A').to_u64())) }
+        else if (c == ' ' || c == '-' || c == '_') && !out.is_empty() && out[out.len() - 1] is .Some(_) { out.push(.None) }
+    }
+    out
+}
+
+/// `text` as a row of capitals, broken into lines, no wider than `room` either side of the middle.
+/// `fate` marks the letters that stay. Returns those, and the strokes of the struck ones apart.
+pub fn inscribe(text: str, fate: Vec<Glyph>, room: f32) -> (Design, Work) {
+    let cfg = Cfg { form: .Blank, seed: 3, detail: 3 }
+    let g = Gen.new(cfg)
+    let struck = Gen.new(cfg)
+    let all = read_line(text)
+    // Whole words, in as few lines as fit and all about as long.
+    let most = all.len() / ((all.len() + 21) / 22 + (if all.is_empty() { 1 } else { 0 })) + 2
+    let lines: Vec<(u64, u64)> = []
+    let start: u64 = 0
+    let gap: u64 = 0
+    for i in 0..all.len() {
+        if all[i] is .None {
+            if i - start > most && gap > start { lines.push((start, gap)); start = gap + 1 }
+            gap = i
+        }
+    }
+    if all.len() - start > most && gap > start { lines.push((start, gap)); start = gap + 1 }
+    if start < all.len() { lines.push((start, all.len())) }
+    let widest: f32 = 1.0
+    let spans: Vec<f32> = []
+    for l in lines {
+        let (a, b) = l
+        let w: f32 = 0.0
+        for i in a..b { w += if all[i] is .Some(ix) { wide(capital(ix)) + 0.52 } else { 0.9 } }
+        spans.push(w)
+        widest = std.f32.max(widest, w)
+    }
+    let rows = std.num.max<u64>(lines.len(), 1).to_f32()
+    let h = std.f32.min(std.f32.min(2.0 * room / widest, 0.20), 1.5 / (rows * 3.4))
+    let k: u64 = 0
+    for n in 0..lines.len() {
+        let (a, b) = lines[n]
+        let x = 0.0 - spans[n] * h * 0.5
+        let y = (n.to_f32() - (rows - 1.0) * 0.5) * h * 3.4
+        for i in a..b {
+            let .Some(ix) = all[i] else { x += 0.9 * h; continue }
+            let c = capital(ix)
+            let step = (wide(c) + 0.52) * h
+            let stays = k < fate.len() && fate[k].kept
+            k += 1
+            let at = P { x: x + step * 0.5, y }
+            if stays { g.write(c, at, h) } else { struck.write(c, at, h) }
+            x += step
+        }
+    }
+    let d = Design { work: move g.w }
+    d.seal()
+    (move d, move struck.w)
+}

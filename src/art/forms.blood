@@ -18,7 +18,7 @@ pub fn build_with(cfg: Cfg, word: Vec<Glyph>, marks: Vec<Mark>, own: Vec<Thorn>)
         .Tendril => tendril(mut g)
         .Halo => halo(mut g)
         .Wing => wing(mut g)
-        .Blank => if !word.is_empty() { g.w = bind(word, cfg) }
+        .Blank => if !word.is_empty() { let _ = bind(mut g, word) }
     }
     let base = g.w.repeated(cfg.sym).joined(cfg.sym).settled(cfg.sym == 10, cfg.sym / 10 == 1 && cfg.sym % 10 < 2)
     let d = Design { work: move base, own: copy_thorns(own) }

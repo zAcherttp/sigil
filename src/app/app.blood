@@ -348,27 +348,34 @@ pub fn State.picture(mut s: State, vp: ui.Size, z: u64) needs { std.tasks.Tasks 
             let body = c.pose()
             if s.lay.on() { body = body.laid(s.lay) }
             s.laid_for = 0
-            s.board.update(body, s.cfg.flow * c.melt(), body.bounds.len(), Look { line: s.line, pal: s.inks(), clock: s.clock }, s.repaint, s.rite.fire)
+            s.board.update(body, s.cfg.flow * c.melt(), body.bounds.len(), Look { line: s.line, pal: s.inks() }, s.repaint, s.rite.fire)
             s.repaint = false
             return
         }
         let shown = if s.lay.on() { s.laid } else { s.art }
-        s.board.update(shown, s.cfg.flow, settled, Look { line: s.line, pal: s.inks(), grown: s.grown, clock: s.clock }, s.repaint, s.rite.fire)
+        s.board.update(shown, s.cfg.flow, settled, Look { line: s.line, pal: s.inks(), grown: s.grown }, s.repaint, s.rite.fire)
         s.repaint = false
         return
     }
-    if !(phase is .Rise || phase is .Charged || phase is .Burn) { s.repaint = false; return }
     let _ = s.board.cover(Photo {}, s.palette().bg)
-    let pose = stage_pose(vp.w, vp.h)
-    s.board.aim(View { x: pose.x, y: pose.y - 24.0, k: pose.k - 30.0, w: vp.w, h: vp.h, z })
-    let t = s.rite.t
-    let look = Look { line: .Liquid, pal: Skin.Void.palette(), clock: s.clock }
+    let pose = rite_pose(vp)
+    let view = View { x: pose.x, y: pose.y, k: pose.k, w: vp.w, h: vp.h, z }
+    if s.board.view != view { s.rite.fresh = true }
+    s.board.aim(view)
+    let look = Look { line: .Liquid, pal: Skin.Void.palette() }
     match phase {
-        .Rise => look.grown = ui.clamp01((t - 0.4) / 4.0)
-        .Charged => { look.charge = ramp(t, 0.0, 1.2); look.breath = 0.012 * std.f32.sin(s.clock * 1.7) * ramp(t, 0.0, 1.0) }
-        _ => look.front = s.rite.fire.front()
+        .Ask | .Strike => if s.rite.fresh { s.board.update(s.rite.row, 0.25, s.rite.row.bounds.len(), look, true, s.rite.fire) }
+        .Bind => if s.rite.crack is .Some(c) {
+            let body = c.pose()
+            s.board.update(body, lerp(0.25, s.rite.flow, ramp(c.t, 0.3, 1.2)) * c.melt(), body.bounds.len(), look, s.rite.fresh, s.rite.fire)
+        }
+        .Charged => if s.rite.fresh { s.board.update(s.rite.art, s.rite.flow, s.rite.art.bounds.len(), look, true, s.rite.fire) }
+        _ => {
+            look.front = s.rite.fire.front()
+            s.board.update(s.rite.art, s.rite.flow, s.rite.art.bounds.len(), look, true, s.rite.fire)
+        }
     }
-    s.board.update(s.rite.art, s.rite.flow, s.rite.art.bounds.len(), look, true, s.rite.fire)
+    s.rite.fresh = false
     // The fire needs the poured body for fuel, so it is lit once there is one.
     if phase is .Burn && s.rite.fire.fuel.is_empty() { s.rite.fire = Fire.light(s.board.fuel()) }
     s.repaint = false
@@ -663,9 +670,9 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.rite = Ritual { phase: .Ask }
             cmds.focus(ui.key("root").child("ask").child("word"))
         }
-        .Word(w) => s.rite.word = move w
-        .Begin => s.rite.begin()
-        .Keep => if s.rite.phase is .Charged || s.rite.phase is .Rise {
+        .Word(w) => s.rite.say(move w)
+        .Begin => if s.rite.phase is .Ask { s.rite.begin(s.own) }
+        .Keep => if s.rite.phase is .Charged {
             s.keep_past()
             s.cfg = word_cfg(s.rite.glyphs)
             s.word = s.rite.glyphs.clone()
