@@ -1,0 +1,93 @@
+/// The signature and the ritual's own reroll.
+namespace sigil
+
+test "a signature is one body in every body it can take, and a bigger one than was written" {
+    let word = Wish { hand: demo_hand() }
+    let first = hand_cfg(word.hand)
+    assert first.sym == 10 && first.body is .Plain
+    for n in 0..14u64 {
+        let seed = n * 31 + 1
+        let (body, sym) = hand_body(seed)
+        let cfg = if n == 0 { first } else { Cfg { seed, detail: seed, body, sym, ..first } }
+        let d = build_with(cfg, word, [], [])
+        assert d.work.blades.len() > written(word.hand).work.blades.len()
+        for p in d.work.pts { assert std.f32.is_finite(p.x) && std.f32.is_finite(p.y) }
+        assert fuse(d, cfg.flow, 200.0).parts == 1
+        // The line itself is still in there, link after link.
+        let veins = veins_of(word, cfg, [])
+        assert veins.len() > 20
+        for i in 0..veins.len() { assert veins[i].letter == i && veins[i].blade < d.work.blades.len() && d.work.blades[veins[i].blade].prof is .Limb }
+    }
+}
+
+test "any scrawl can be signed with: a dot, a line down the page, one flat stroke" {
+    let down: Vec<P> = []
+    let flat: Vec<P> = []
+    for i in 0..60u64 { let u = i.to_f32() / 59.0; down.push(P { x: 0.05 * std.f32.sin(u * 9.0), y: lerp(-0.8, 0.8, u) }); flat.push(P { x: lerp(-0.7, 0.7, u), y: 0.0 }) }
+    assert !signed([]) && !signed([[P { x: 0.1, y: 0.1 }]])
+    let hands: Vec<Vec<Vec<P>>> = [[down.clone()], [flat.clone()], [down.clone(), flat.clone(), [P { x: 0.6, y: -0.6 }]]]
+    for hand in hands {
+        assert signed(hand)
+        for sym in [10u64, 11, 31] {
+            let cfg = Cfg { sym, ..hand_cfg(hand) }
+            let d = build_with(cfg, Wish { hand: copy_hand(hand) }, [], [])
+            for p in d.work.pts { assert std.f32.is_finite(p.x) && std.f32.is_finite(p.y) }
+            assert fuse(d, cfg.flow, 200.0).parts == 1
+        }
+    }
+}
+
+test "signing: strokes go down, undo lifts the last, and binding breaks it into the sign" {
+    let s = State.open(Cfg {})
+    let _ = on(mut s, .Sign, ui.Cmds.new<Msg>())
+    let _ = on(mut s, .Begin, ui.Cmds.new<Msg>())
+    assert s.rite.phase is .Ask
+    for k in 0..2u64 {
+        let _ = on(mut s, .InkDown(P { x: -0.6, y: 0.2 * k.to_f32() }), ui.Cmds.new<Msg>())
+        for i in 0..40u64 { let _ = on(mut s, .InkMove(P { x: -0.6 + 0.03 * i.to_f32(), y: 0.2 * k.to_f32() + 0.1 * std.f32.sin(i.to_f32() * 0.5) }), ui.Cmds.new<Msg>()) }
+        let _ = on(mut s, .InkUp, ui.Cmds.new<Msg>())
+        // Nothing is drawn with the pen up.
+        let _ = on(mut s, .InkMove(P { x: 0.0, y: 0.9 }), ui.Cmds.new<Msg>())
+        s.frame(FRAME)
+    }
+    assert s.rite.hand.len() == 2 && !s.rite.row.work.blades.is_empty()
+    let _ = on(mut s, .Undo, ui.Cmds.new<Msg>())
+    assert s.rite.hand.len() == 1
+    let _ = on(mut s, .Begin, ui.Cmds.new<Msg>())
+    assert s.rite.phase is .Bind
+    s.frame(Phase.Bind.lasts() + 0.1)
+    assert s.rite.phase is .Charged
+}
+
+test "in the ritual reroll and mutate change the sign, undo brings it back, and what is kept is what was seen" {
+    for signing in [false, true] {
+        let s = State.open(Cfg {})
+        let before = s.cfg
+        s.rite = Ritual { phase: .Ask, signing }
+        if signing { s.rite.hand = demo_hand() } else { s.rite.say("be free") }
+        s.rite.begin(s.own)
+        for _ in 0..200u64 { s.frame(FRAME) }
+        assert s.rite.phase is .Charged
+        let first = s.rite.cfg
+        let _ = on(mut s, .Mutate, ui.Cmds.new<Msg>())
+        // Mutate keeps the shape and the body.
+        assert s.rite.cfg.seed == first.seed && s.rite.cfg.detail != first.detail && s.rite.cfg.sym == first.sym && s.rite.cfg.body == first.body
+        assert s.rite.phase is .Bind
+        // Pressed again before it has settled, it goes on from where it is.
+        let _ = on(mut s, .Reroll, ui.Cmds.new<Msg>())
+        assert s.rite.cfg.seed != first.seed
+        let _ = on(mut s, .Undo, ui.Cmds.new<Msg>())
+        let _ = on(mut s, .Undo, ui.Cmds.new<Msg>())
+        assert s.rite.cfg == first && s.rite.past.is_empty()
+        assert s.cfg == before
+        let _ = on(mut s, .Reroll, ui.Cmds.new<Msg>())
+        for _ in 0..200u64 { s.frame(FRAME) }
+        let seen: Vec<u64> = []
+        for b in s.rite.art.bounds { seen.push(b.hash) }
+        let _ = on(mut s, .Keep, ui.Cmds.new<Msg>())
+        assert s.rite.phase is .Off && s.art.bounds.len() == seen.len()
+        for i in 0..seen.len() { assert s.art.bounds[i].hash == seen[i] }
+        let _ = on(mut s, .Undo, ui.Cmds.new<Msg>())
+        assert s.cfg == before && s.word.is_empty()
+    }
+}

@@ -4,10 +4,10 @@ namespace sigil
 
 /// Builds the sigil for `cfg` (or for a bound `word`, when there is one), then replays everything
 /// drawn over it. The flesh is tied into one body before the cuts open it.
-pub fn build(cfg: Cfg, word: Vec<Glyph>, marks: Vec<Mark>) -> Design { build_with(cfg, word, marks, []) }
+pub fn build(cfg: Cfg, word: Vec<Glyph>, marks: Vec<Mark>) -> Design { build_with(cfg, Wish.of(word), marks, []) }
 
 /// `build`, with thorns of the hand's own.
-pub fn build_with(cfg: Cfg, word: Vec<Glyph>, marks: Vec<Mark>, own: Vec<Thorn>) -> Design {
+pub fn build_with(cfg: Cfg, word: Wish, marks: Vec<Mark>, own: Vec<Thorn>) -> Design {
     let base = whole_body(cfg, word, own, raw_half(thinned_for(cfg), word, own))
     let d = Design { work: move base, own: copy_thorns(own) }
     d.seal()
@@ -17,7 +17,7 @@ pub fn build_with(cfg: Cfg, word: Vec<Glyph>, marks: Vec<Mark>, own: Vec<Thorn>)
 }
 
 /// The form as it is drawn, before any mirror.
-pub fn raw_half(cfg: Cfg, word: Vec<Glyph>, own: Vec<Thorn>) -> Work {
+pub fn raw_half(cfg: Cfg, word: Wish, own: Vec<Thorn>) -> Work {
     let g = Gen.new(cfg)
     g.own = copy_thorns(own)
     match cfg.form {
@@ -28,7 +28,7 @@ pub fn raw_half(cfg: Cfg, word: Vec<Glyph>, own: Vec<Thorn>) -> Work {
         .Tendril => tendril(mut g)
         .Halo => halo(mut g)
         .Wing => wing(mut g)
-        .Blank => if !word.is_empty() { let _ = bind(mut g, word) }
+        .Blank => if !word.is_empty() { let _ = spell(mut g, word) }
     }
     move g.w
 }

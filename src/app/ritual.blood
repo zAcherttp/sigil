@@ -55,16 +55,34 @@ pub fn word_cfg(glyphs: Vec<Glyph>) -> Cfg {
     Cfg { form: .Blank, seed, detail: seed, growth: 0.62, thorns: 0.62, curl: 0.42, weight: 0.5, chaos: 0.4, sym, body }
 }
 
-/// One stroke of a hidden letter: which blade it is, and which surviving letter it belongs to.
+/// One stroke of a hidden letter: which blade it is, and which surviving letter it belongs to. In a
+/// signature every link of the line counts as a letter.
 @derive(Copy, Eq)
 pub struct Vein { blade: u64, letter: u64 }
 
-/// Where the letters of `glyphs` lie among the blades of the sigil built from them. The first copy a
+/// Binds `word` whichever way it was given, before symmetry. Returns the strokes that are the word.
+pub fn spell(mut g: Gen, word: Wish) -> Vec<Vein> { if word.hand.is_empty() { bind(mut g, word.glyphs) } else { sign(mut g, word.hand) } }
+
+/// The settings `word` is first bound with.
+pub fn wish_cfg(word: Wish) -> Cfg { if word.hand.is_empty() { word_cfg(word.glyphs) } else { hand_cfg(word.hand) } }
+
+/// The body `word` takes for another seed.
+pub fn wish_body(word: Wish, seed: u64) -> (Body, u64) { if word.hand.is_empty() { word_body(seed) } else { hand_body(seed) } }
+
+/// Where the letters of `word` lie among the blades of the sigil built from it. The first copy a
 /// symmetry makes keeps the order the blades were cut in, so the numbers hold there too.
-pub fn veins_of(glyphs: Vec<Glyph>, cfg: Cfg, own: Vec<Thorn>) -> Vec<Vein> {
+pub fn veins_of(word: Wish, cfg: Cfg, own: Vec<Thorn>) -> Vec<Vein> {
     let g = Gen.new(cfg)
     g.own = copy_thorns(own)
-    bind(mut g, glyphs)
+    spell(mut g, word)
+}
+
+/// `cfg` dealt again: a new shape and body, or only new ornament when `deep` is off.
+pub fn dealt(cfg: Cfg, word: Wish, deep: bool) -> Cfg {
+    if !deep { return Cfg { detail: scramble(cfg.detail) % 1000000, ..cfg } }
+    let seed = scramble(cfg.seed) % 1000000
+    let (body, sym) = wish_body(word, seed)
+    Cfg { seed, detail: scramble(cfg.detail ^ 9) % 1000000, body, sym, ..cfg }
 }
 
 /// How wide the piece runs at `u` down its spine, for each of the four figures a word can take: a

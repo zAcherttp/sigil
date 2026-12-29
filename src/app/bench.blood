@@ -95,5 +95,37 @@ pub fn bench_crack() -> str needs { std.tasks.Tasks } {
         ms.sort()
         out.push("${FORM_NAMES[form_ix(form)]}: ${ms.len()} frames, median ${two(ms[ms.len() / 2])} ms, slowest ${two(ms[ms.len() - 1])} ms\n")
     }
+    // A signature: writing the last of it, then breaking into five arms.
+    let s = State.open(Cfg {})
+    let vp = ui.Size { w: 1180.0, h: 870.0 }
+    let _ = on(mut s, .Sign, ui.Cmds.new<Msg>())
+    let all = demo_hand()
+    s.rite.hand = [all[0].clone()]
+    s.frame(FRAME)
+    s.picture(vp, 2)
+    let ms: Vec<f32> = []
+    for i in 0..all[2].len() {
+        let from = std.perf.now_ns()
+        let _ = on(mut s, if i == 0 { .InkDown(all[2][0]) } else { .InkMove(all[2][i]) }, ui.Cmds.new<Msg>())
+        s.frame(FRAME)
+        s.picture(vp, 2)
+        ms.push((std.perf.now_ns() - from).to_f32() / 1000000.0)
+    }
+    ms.sort()
+    out.push("Signing: median ${two(ms[ms.len() / 2])} ms, slowest ${two(ms[ms.len() - 1])} ms\n")
+    s.rite.begin([])
+    s.rite.go(.Charged)
+    ms.clear()
+    let first = std.perf.now_ns()
+    s.rite.turn_into(Cfg { sym: 51, ..s.rite.cfg }, [])
+    out.push("Signature in five arms: made in ${two((std.perf.now_ns() - first).to_f32() / 1000000.0)} ms")
+    while s.rite.crack is .Some(_) {
+        let from = std.perf.now_ns()
+        s.frame(FRAME)
+        s.picture(vp, 2)
+        ms.push((std.perf.now_ns() - from).to_f32() / 1000000.0)
+    }
+    ms.sort()
+    out.push(", median ${two(ms[ms.len() / 2])} ms, slowest ${two(ms[ms.len() - 1])} ms\n")
     out
 }

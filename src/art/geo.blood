@@ -351,7 +351,7 @@ pub fn Work.settled(move w: Work, center_x: bool, center_y: bool) -> Work {
         let p = w.pts[i]
         w.pts[i] = P { x: (p.x - cx) * k, y: (p.y - cy) * k }
     }
-    for i in 0..w.blades.len() { w.blades[i].w = w.blades[i].w * k }
+    for i in 0..w.blades.len() { w.blades[i].w = w.blades[i].w * k; w.blades[i].w1 = w.blades[i].w1 * k }
     w.retimed(0)
     move w
 }
@@ -374,9 +374,12 @@ pub fn Work.absorb(mut w: Work, more: Work) {
     for b in more.blades { w.blades.push(Blade { at: b.at + base, ..b }) }
 }
 
-priv fn root_of(up: Vec<u64>, i: u64) -> u64 {
+/// The root of `i`, with everything on the way there pointed straight at it.
+priv fn root_of(mut up: Vec<u64>, i: u64) -> u64 {
     let r = i
     while up[r] != r { r = up[r] }
+    let q = i
+    while up[q] != r { let next = up[q]; up[q] = r; q = next }
     r
 }
 
@@ -424,7 +427,8 @@ pub fn Work.joined(move w: Work, sym: u64) -> Work {
     let n = w.blades.len()
     if n < 2 { return move w }
     let up: Vec<u64> = []
-    for i in 0..n { up.push(i) }
+    // The links of one line are one piece to begin with.
+    for i in 0..n { up.push(if i > 0 && w.blades[i].group != 0 && w.blades[i].group == w.blades[i - 1].group { up[i - 1] } else { i }) }
     let boxes: Vec<(P, P)> = []
     for b in w.blades {
         let lo = w.pts[b.at]
@@ -438,15 +442,15 @@ pub fn Work.joined(move w: Work, sym: u64) -> Work {
     }
     for i in 0..n {
         for j in i + 1..n {
-            if root_of(up, i) == root_of(up, j) { continue }
+            if root_of(mut up, i) == root_of(mut up, j) { continue }
             let (al, ah) = boxes[i]
             let (bl, bh) = boxes[j]
             let m: f32 = 0.05
             if al.x > bh.x + m || bl.x > ah.x + m || al.y > bh.y + m || bl.y > ah.y + m { continue }
             let (_, _, d) = w.gap(w.blades[i], w.blades[j], -0.004)
             if d < -0.004 {
-                let a = root_of(up, i)
-                let b = root_of(up, j)
+                let a = root_of(mut up, i)
+                let b = root_of(mut up, j)
                 up[a] = b
                 // Keeps the chains short.
                 up[i] = b
@@ -455,13 +459,16 @@ pub fn Work.joined(move w: Work, sym: u64) -> Work {
         }
     }
     for _ in 0..60u64 {
-        let main = root_of(up, 0)
+        let main = root_of(mut up, 0)
         let best: f32 = 99.0
         let hit: Option<(u64, u64, P, P)> = .None
+        let held: Vec<bool> = []
+        let loose: Vec<u64> = []
+        for i in 0..n { let mine = root_of(mut up, i) == main; held.push(mine); if !mine { loose.push(i) } }
+        if loose.is_empty() { break }
         for i in 0..n {
-            if root_of(up, i) != main { continue }
-            for j in 0..n {
-                if root_of(up, j) == main { continue }
+            if !held[i] { continue }
+            for j in loose {
                 let (al, ah) = boxes[i]
                 let (bl, bh) = boxes[j]
                 let far = std.f32.max(std.f32.max(al.x - bh.x, bl.x - ah.x), std.f32.max(al.y - bh.y, bl.y - ah.y))
@@ -485,14 +492,14 @@ pub fn Work.joined(move w: Work, sym: u64) -> Work {
             }
             w.blades.push(Blade { at, n: 9, w: 0.011, prof: .Rope, t0: t, t1: t + 0.05, solo: true })
         }
-        up[root_of(up, j)] = main
+        up[root_of(mut up, j)] = main
         // The tendon's copies tie the copies of this pair too.
         for c in 1..copies(sym) {
             let a2 = w.holder(turned(p, c, sym), n)
             let b2 = w.holder(turned(q, c, sym), n)
             if a2 < n && b2 < n {
-                let ra = root_of(up, a2)
-                up[ra] = root_of(up, b2)
+                let ra = root_of(mut up, a2)
+                up[ra] = root_of(mut up, b2)
             }
         }
     }

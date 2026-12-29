@@ -60,6 +60,11 @@ pub enum Msg {
     PenUp
     PenDrop
     Rite
+    /// The ritual with a pen in place of the words, and what the pen does there.
+    Sign
+    InkDown(P)
+    InkMove(P)
+    InkUp
     Word(str)
     Begin
     Keep
@@ -107,7 +112,7 @@ const REST: f32 = 0.35
 pub enum Hand { Draw, Photo, Line }
 
 /// What undo restores.
-struct Snap { cfg: Cfg, word: Vec<Glyph>, marks: Vec<Mark>, art: Design, own: Vec<Thorn>, lay: Lay }
+struct Snap { cfg: Cfg, word: Wish, marks: Vec<Mark>, art: Design, own: Vec<Thorn>, lay: Lay }
 
 /// What a button asks of the world outside the window.
 @derive(Copy, Eq)
@@ -121,8 +126,8 @@ pub struct State {
     tone: u64 = 4
     deck: Vec<u64> = []
     dice: Rng = Rng.new(1)
-    /// The bound intention this sigil grew from, if any.
-    word: Vec<Glyph> = []
+    /// The bound intention or signature this sigil grew from, if any.
+    word: Wish = Wish {}
     marks: Vec<Mark> = []
     tool: Tool = .Spine
     grower: Grower = .Links
@@ -295,7 +300,7 @@ pub fn copy_marks(marks: Vec<Mark>) -> Vec<Mark> {
 
 priv fn State.keep_past(mut s: State) {
     if s.past.len() >= 60 { let _ = try s.past.remove(0) }
-    s.past.push(Snap { cfg: s.cfg, word: s.word.clone(), marks: copy_marks(s.marks), art: s.art.twin(), own: copy_thorns(s.own), lay: s.lay.twin() })
+    s.past.push(Snap { cfg: s.cfg, word: s.word.twin(), marks: copy_marks(s.marks), art: s.art.twin(), own: copy_thorns(s.own), lay: s.lay.twin() })
 }
 
 /// Makes the art again and breaks the old one into its shape. A second change part way starts from
@@ -366,10 +371,10 @@ pub fn State.picture(mut s: State, vp: ui.Size, z: u64) needs { std.tasks.Tasks 
     s.board.aim(view)
     let look = Look { line: .Liquid, pal: Skin.Void.palette() }
     match phase {
-        .Ask | .Strike => if s.rite.fresh { s.board.update(s.rite.row, 0.25, s.rite.row.bounds.len(), look, true, s.rite.fire) }
+        .Ask | .Strike => if s.rite.fresh { s.board.update(s.rite.row, 0.25, s.rite.row.bounds.len(), look, !s.rite.signing, s.rite.fire) }
         .Bind => if s.rite.crack is .Some(c) {
             let body = c.pose()
-            s.board.update(body, lerp(0.25, s.rite.flow, ramp(c.t, 0.3, 1.2)) * c.melt(), body.bounds.len(), look, s.rite.fresh, s.rite.fire)
+            s.board.update(body, lerp(if s.rite.again { s.rite.flow } else { 0.25 }, s.rite.flow, ramp(c.t, 0.3, 1.2)) * c.melt(), body.bounds.len(), look, s.rite.fresh, s.rite.fire)
         }
         .Charged => if s.rite.fresh { s.board.update(s.rite.art, s.rite.flow, s.rite.art.bounds.len(), look, true, s.rite.fire) }
         _ => {
@@ -441,7 +446,7 @@ pub fn State.send(mut s: State, mut sh: ui.Window) -> bool needs { ui.WindowHost
 }
 
 pub fn State.file_name(s: State) -> str {
-    let kind = if s.word.is_empty() { std.text.ascii_lower_str(FORM_NAMES[form_ix(s.cfg.form)]) } else { "bound" }
+    let kind = if s.word.is_empty() { std.text.ascii_lower_str(FORM_NAMES[form_ix(s.cfg.form)]) } else if s.word.hand.is_empty() { "bound" } else { "signed" }
     "$kind-${s.cfg.seed % 100000}-${s.cfg.detail % 1000}"
 }
 
@@ -491,6 +496,11 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         s.rested = 0.0
     }
     if !(msg is .Tick || msg is .Type { .. }) { s.typing = .None }
+    if !(s.rite.phase is .Off) {
+        // The same three buttons, for the sign in the ritual.
+        if msg is .Reroll || msg is .Mutate { s.rite.deal(msg is .Reroll, s.own); return move cmds }
+        if msg is .Undo { s.rite.back(s.own); return move cmds }
+    }
     match move msg {
         .PickTab(i) => s.tab = TABS[i]
         .NextBreak => {
@@ -524,7 +534,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Tick => s.frame(FRAME)
         .PickForm(i) => {
             s.keep_past()
-            s.word = []
+            s.word = Wish {}
             s.cfg.form = FORMS[i]
             s.cfg.sym = home_sym(FORMS[i])
             s.cfg.body = .Plain
@@ -555,7 +565,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .Clear => {
             s.keep_past()
-            s.word = []
+            s.word = Wish {}
             s.marks = []
             s.cfg.form = .Blank
             s.cfg.body = .Plain
@@ -570,7 +580,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             // A new body too, unless one was picked by hand or there are strokes laid out on this one.
             if !s.chosen && s.marks.is_empty() && (!s.word.is_empty() || !(s.cfg.form is .Blank)) {
                 let r = Rng.new(scramble(s.cfg.seed ^ 3))
-                let (body, sym) = if s.word.is_empty() { deal_body(s.cfg.form, mut r) } else { word_body(s.cfg.seed) }
+                let (body, sym) = if s.word.is_empty() { deal_body(s.cfg.form, mut r) } else { wish_body(s.word, s.cfg.seed) }
                 s.cfg.body = body
                 s.cfg.sym = sym
             }
@@ -586,7 +596,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             let last = s.past.len() - 1
             s.crack = .None
             s.cfg = s.past[last].cfg
-            s.word = s.past[last].word.clone()
+            s.word = s.past[last].word.twin()
             s.marks = copy_marks(s.past[last].marks)
             s.art = s.past[last].art.twin()
             s.own = copy_thorns(s.past[last].own)
@@ -682,12 +692,17 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.rite = Ritual { phase: .Ask }
             cmds.focus(ui.key("root").child("ask").child("word"))
         }
+        .Sign => { s.pen = []; s.rite = Ritual { phase: .Ask, signing: true } }
+        .InkDown(p) => s.rite.ink(p, true)
+        .InkMove(p) => s.rite.ink(p, false)
+        .InkUp => s.rite.down = false
         .Word(w) => s.rite.say(move w)
         .Begin => if s.rite.phase is .Ask { s.rite.begin(s.own) }
         .Keep => if s.rite.phase is .Charged {
             s.keep_past()
-            s.cfg = word_cfg(s.rite.glyphs)
-            s.word = s.rite.glyphs.clone()
+            s.cfg = s.rite.cfg
+            s.word = s.rite.wish()
+            s.chosen = false
             s.marks = []
             s.line = .Liquid
             s.skin = .Void
@@ -733,6 +748,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'c' }, ui.Mods {}, .NextBreak)
     v.key(.Char { ch: 'p' }, ui.Mods {}, .Replay)
     v.key(.Char { ch: 'b' }, ui.Mods {}, .Rite)
+    v.key(.Char { ch: 'n' }, ui.Mods {}, .Sign)
     v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo)
     v.key(.Char { ch: 's' }, ui.Mods { cmd: true }, .Want(.Svg))
     let bg = v.style(ui.Style { bg: .Some(pal.bg) })
@@ -921,8 +937,9 @@ priv fn design_tab(s: State, mut v: ui.View<Msg>, pal: Palette, theme: ui.tokens
                 act(mut v, pal, "clear", "Clear", false, .Clear)
                 act(mut v, pal, "export", "Save SVG", false, .Want(.Svg))
             }
-            v.row("c", ui.Box {}) { mut v =>
-                act(mut v, pal, "rite", "Bind an intention", true, .Rite)
+            v.row("c", ui.Box { gap: 8.0 }) { mut v =>
+                act(mut v, pal, "rite", "Bind words", true, .Rite)
+                act(mut v, pal, "sign", "Sign your name", true, .Sign)
             }
         }
 }

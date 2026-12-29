@@ -57,7 +57,7 @@ priv fn Bend.place(b: Bend, p: P) -> P {
 priv fn Work.set_down(mut w: Work, a: f32, k: f32, to: P) {
     let (s, c) = std.f32.sin_cos(a)
     for i in 0..w.pts.len() { let p = w.pts[i]; w.pts[i] = P { x: to.x + (p.x * c - p.y * s) * k, y: to.y + (p.x * s + p.y * c) * k } }
-    for i in 0..w.blades.len() { w.blades[i].w = w.blades[i].w * k }
+    for i in 0..w.blades.len() { w.blades[i].w = w.blades[i].w * k; w.blades[i].w1 = w.blades[i].w1 * k }
 }
 
 /// Another form's half, grafted on: a limb becomes an arm, anything else a second head or foot.
@@ -67,7 +67,7 @@ priv fn graft(cfg: Cfg, own: Vec<Thorn>, mut w: Work) {
     let pick = r.next() % 6
     if all[pick] == cfg.form { pick = (pick + 1 + r.next() % 5) % 6 }
     let form = all[pick]
-    let more = raw_half(Cfg { form, seed: scramble(cfg.seed) % 1000000, growth: cfg.growth * 0.7, body: .Plain, sym: 11, ..cfg }, [], own)
+    let more = raw_half(Cfg { form, seed: scramble(cfg.seed) % 1000000, growth: cfg.growth * 0.7, body: .Plain, sym: 11, ..cfg }, Wish {}, own)
     match form {
         .Link | .Tendril => {
             let a = r.range(0.75, 1.15)
@@ -87,7 +87,7 @@ priv fn graft(cfg: Cfg, own: Vec<Thorn>, mut w: Work) {
 
 /// Turns the half in `g` into the whole piece, one body, filling -1..1. Blades keep their order, the
 /// first half first.
-pub fn whole_body(cfg: Cfg, word: Vec<Glyph>, own: Vec<Thorn>, move half: Work) -> Work {
+pub fn whole_body(cfg: Cfg, word: Wish, own: Vec<Thorn>, move half: Work) -> Work {
     let turns = cfg.sym / 10
     // A blank stage has nothing to bend or graft on to.
     if cfg.body is .Plain || half.blades.is_empty() { return half.repeated(cfg.sym).joined(cfg.sym).settled(cfg.sym == 10, turns == 1 && cfg.sym % 10 < 2) }

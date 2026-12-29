@@ -65,9 +65,13 @@ Start from a form (Link, Spine, Mask, Heart, Tendril, Halo, Wing) and draw over 
 
 <p align="center"><img src="docs/bodies.png" width="760" alt="Eight bodies: uneven, serpent, crescent, chimera and turning ones"></p>
 
-**Bind an intention** turns your words into a sigil. Vowels and repeats are struck out; the letters that are left break apart and share one spine, first letter at the top, which the words themselves mirror, bend or set turning. They are really in there: watch them light up in order. The same words always make the same sigil, and your own atoms grow on it. Keep it, or burn it.
+**Bind words** turns your words into a sigil. Vowels and repeats are struck out; the letters that are left break apart and share one spine, first letter at the top, which the words themselves mirror, bend or set turning. They are really in there: watch them light up in order. The same words always make the same sigil, and your own atoms grow on it. **Reroll** binds them another way, **Mutate** changes only the ornament, and **Undo** goes back. Keep it, or burn it.
 
 <p align="center"><img src="docs/bind.gif" width="560" alt="The words nothing can hold me, typed in metal, breaking into one sigil, then glowing inside it"></p>
+
+**Sign your name** and your signature becomes the sigil. Your own line is the bones: horns grow from its high and low points and its ends run on into needles. It is first bound as you wrote it; **Reroll** stands it on end and mirrors, bends or turns it until only you know it is there. It writes itself again in red so you can see where.
+
+<p align="center"><img src="docs/sign.gif" width="560" alt="A signature written in metal, breaking into a sigil, then bent into a serpent with the signature still glowing inside it"></p>
 
 **Your atoms** (Atoms tab): draw up to three small shapes, each from the root up. Each saves when you lift the pen. The **Yours** brush grows only them; every other brush and form uses them for its thorns. They are kept in `~/Library/Application Support/Sigil`.
 
@@ -92,7 +96,7 @@ The limits start at 0.5 mm lines and 1 mm gaps. Those are only starting points: 
 | Key | Does |
 |---|---|
 | R / M / P | break the bones into a new design / a new version of this one / replay the growth |
-| B / Esc | enter / leave the ritual |
+| B / N / Esc | bind words / sign your name / leave |
 | ⌘Z / ⌘S (Ctrl on Windows) | undo / save an SVG |
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/divider-dark.svg"><img alt="" src="docs/divider-light.svg" width="760"></picture></p>
@@ -101,7 +105,7 @@ The limits start at 0.5 mm lines and 1 mm gaps. Those are only starting points: 
 
 | Folder | Holds |
 |---|---|
-| `src/art` | the art itself: `geo` blades and symmetry, `forms`, `body` plans, `grow` tools and spines, `flesh` one closed contour, `check` the tattoo check, `lay` placing on a body, `own` drawn thorns, `letters` Roman capitals, `wordmark` |
+| `src/art` | the art itself: `geo` blades and symmetry, `forms`, `body` plans, `grow` tools and spines, `flesh` one closed contour, `check` the tattoo check, `lay` placing on a body, `own` drawn thorns, `sign` signatures, `letters` Roman capitals, `wordmark` |
 | `src/live` | what moves on screen: `board` the tiles, `ink` skins and metal, `crack` how one design breaks into the next, `photo`, `fire` |
 | `src/save` | files: `svg`, `stencil`, `reel`, and `demo` the film above |
 | `src/app` | state and screens: `app`, `samples` on the buttons, `ritual` and `rite`, `main`, `bench` |

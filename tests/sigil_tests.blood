@@ -224,7 +224,7 @@ test "every surviving letter is in the sign, in order" {
     let g = strike("Nothing can hold me")
     let cfg = Cfg { body: .Plain, sym: 11, ..word_cfg(g) }
     let d = build(cfg, g, [])
-    let veins = veins_of(g, cfg, [])
+    let veins = veins_of(Wish.of(g), cfg, [])
     let last: f32 = -9.0
     for i in 0..survivors(g).len() {
         let sum: f32 = 0.0
@@ -335,7 +335,7 @@ test "the ritual runs to the charge, and keeping it brings it to the forge" {
         assert r.s.rite.phase is .Charged
         r.send(.Activate { id: ui.key("root").child("choose").child("two").child("keep") })
         assert r.s.rite.phase is .Off
-        assert r.s.word.len() == 6 && !r.s.art.work.blades.is_empty()
+        assert r.s.word.glyphs.len() == 6 && !r.s.art.work.blades.is_empty()
     }
 }
 
@@ -425,4 +425,24 @@ test "typing a number sets it and leaves the tools alone; half a number waits" {
     assert std.f32.abs(r.s.size - 1.10) < 0.0001
     let _ = on(mut r.s, .Step { which: .Tall, up: true }, ui.Cmds.new<Msg>())
     assert std.f32.abs(r.s.fit.tall - 160.0) < 0.01
+}
+
+test "the pen writes where it is, on the whole window, and the buttons under it still press" {
+    let r = Rig.open()
+    r.send(.Activate { id: ui.key("root").child("panel").child("acts").child("c").child("sign") })
+    assert r.s.rite.phase is .Ask && r.s.rite.signing
+    r.send(.Down { x: 300.0, y: 400.0 })
+    for i in 1..30u64 { r.send(.Move { x: 300.0 + 20.0 * i.to_f32(), y: 400.0 + 50.0 * std.f32.sin(i.to_f32()) }) }
+    r.send(.Up { x: 880.0, y: 400.0 })
+    assert r.s.rite.hand.len() == 1 && r.s.rite.hand[0].len() > 20 && !r.s.rite.down
+    let pose = rite_pose(ui.Size { w: 1180.0, h: 850.0 })
+    let first = r.s.rite.hand[0][0]
+    assert std.f32.abs(first.x * pose.k + pose.x - 300.0) < 1.0 && std.f32.abs(first.y * pose.k + pose.y - 400.0) < 1.0
+    r.send(.Activate { id: ui.key("root").child("ask").child("in").child("begin") })
+    assert r.s.rite.phase is .Bind
+    r.wait(Phase.Bind.lasts() + 0.05)
+    r.send(.Activate { id: ui.key("root").child("choose").child("two").child("reroll") })
+    assert r.s.rite.phase is .Bind && r.s.rite.past.len() == 1
+    r.send(.Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+    assert r.s.rite.past.is_empty()
 }

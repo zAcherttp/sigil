@@ -24,6 +24,15 @@ pub struct Ritual {
     veins: Vec<Vein> = []
     flow: f32 = 0.5
     crack: Option<Crack> = Option.None
+    /// What `art` was built from, and the ones before it.
+    cfg: Cfg = Cfg {}
+    past: Vec<Cfg> = []
+    /// The sign is breaking into another of itself, and not out of the words.
+    again: bool = false
+    /// Signing in place of writing: the strokes so far, and whether the pen is down.
+    signing: bool = false
+    hand: Vec<Vec<P>> = []
+    down: bool = false
     fire: Fire = Fire {}
     /// Set once something has been burned.
     done: bool = false
@@ -47,20 +56,35 @@ pub fn Ritual.say(mut r: Ritual, move word: str) {
     r.fresh = true
 }
 
+/// What is being bound.
+pub fn Ritual.wish(r: Ritual) -> Wish { if r.signing { Wish { hand: copy_hand(r.hand) } } else { Wish.of(r.glyphs) } }
+
+/// The pen touches down, moves to `p`, or lifts.
+pub fn Ritual.ink(mut r: Ritual, p: P, start: bool) {
+    if !(r.phase is .Ask) || !r.signing { return }
+    if start { r.hand.push([p]); r.down = true; r.fresh = true; return }
+    if !r.down { return }
+    let i = r.hand.len() - 1
+    let last = r.hand[i][r.hand[i].len() - 1]
+    let to = P.lerp(last, p, 0.70)
+    if P.dist(last, to) > 0.0015 { r.hand[i].push(to); r.fresh = true }
+}
+
 pub fn Ritual.step(mut r: Ritual, dt: f32) {
     if r.phase is .Off { return }
     r.t += dt
     if r.phase is .Burn { r.fire.step(dt) }
     if (move std.mem.replace(mut r.crack, .None)) is .Some(c) { c.t = r.t; r.crack = .Some(move c) }
+    if r.phase is .Ask && r.signing && r.fresh { r.row = written(r.hand) }
     if r.phase.lasts() == 0.0 || r.t < r.phase.lasts() { return }
     match r.phase {
         .Strike => {
-            r.crack = .Some(Crack.new(r.row, r.art, word_seed(r.glyphs)))
+            r.crack = .Some(Crack.new(r.row, r.art, r.cfg.seed))
             r.go(.Bind)
         }
         .Bind => { r.crack = .None; r.go(.Charged) }
         // The words go with the ash; that is the point.
-        .Burn => { let gone = Ritual { phase: .Ask, done: true }; r = move gone }
+        .Burn => { let gone = Ritual { phase: .Ask, done: true, signing: r.signing }; r = move gone }
         _ => {}
     }
 }
@@ -70,14 +94,59 @@ pub fn Ritual.ignite(mut r: Ritual) {
     r.go(.Burn)
 }
 
-/// Binds the words, with thorns of the hand's `own` when there are any.
-pub fn Ritual.begin(mut r: Ritual, own: Vec<Thorn>) {
-    if r.glyphs.is_empty() { return }
-    let cfg = word_cfg(r.glyphs)
-    r.art = build_with(cfg, r.glyphs, [], own)
-    r.veins = veins_of(r.glyphs, cfg, own)
+/// Builds the sign for `cfg`.
+priv fn Ritual.cut(mut r: Ritual, cfg: Cfg, own: Vec<Thorn>) {
+    let word = r.wish()
+    r.cfg = cfg
+    r.art = build_with(cfg, word, [], own)
+    r.veins = veins_of(word, cfg, own)
     r.flow = cfg.flow
-    r.go(.Strike)
+}
+
+/// Binds the words or the signature, with thorns of the hand's `own` when there are any.
+pub fn Ritual.begin(mut r: Ritual, own: Vec<Thorn>) {
+    if if r.signing { !signed(r.hand) } else { r.glyphs.is_empty() } { return }
+    r.cut(wish_cfg(r.wish()), own)
+    if !r.signing { r.go(.Strike); return }
+    // Nothing is struck from a signature: it breaks at once.
+    r.row = written(r.hand)
+    r.crack = .Some(Crack.new(r.row, r.art, r.cfg.seed))
+    r.go(.Bind)
+}
+
+/// Breaks the sign into `cfg`'s, from however it stands.
+pub fn Ritual.turn_into(mut r: Ritual, cfg: Cfg, own: Vec<Thorn>) {
+    let old = if r.crack is .Some(c) { c.pose() } else { r.art.twin() }
+    r.cut(cfg, own)
+    r.crack = .Some(Crack.new(old, r.art, scramble(cfg.seed ^ cfg.detail)))
+    r.again = true
+    r.go(.Bind)
+}
+
+/// Whether there is a sign to change.
+priv fn Ritual.bound(r: Ritual) -> bool { r.phase is .Charged || r.phase is .Bind }
+
+/// Binds the same words again another way; see `dealt`.
+pub fn Ritual.deal(mut r: Ritual, deep: bool, own: Vec<Thorn>) {
+    if !r.bound() { return }
+    r.past.push(r.cfg)
+    r.turn_into(dealt(r.cfg, r.wish(), deep), own)
+}
+
+/// Goes back to the sign before this one, or takes back the last stroke of a signature.
+pub fn Ritual.back(mut r: Ritual, own: Vec<Thorn>) {
+    if r.phase is .Ask && r.signing && !r.hand.is_empty() { r.hand.truncate(r.hand.len() - 1); r.down = false; r.fresh = true; return }
+    if !r.bound() || r.past.is_empty() { return }
+    let cfg = r.past[r.past.len() - 1]
+    r.past.truncate(r.past.len() - 1)
+    r.turn_into(cfg, own)
+}
+
+/// Seconds between one letter lighting up and the next, and how many there are.
+priv fn Ritual.beat(r: Ritual) -> (f32, f32) {
+    if !r.signing { return (SPELL, survivors(r.glyphs).len().to_f32()) }
+    let n = std.num.max<u64>(r.veins.len(), 1).to_f32()
+    (WRITE / n, n)
 }
 
 /// Where everything in the ritual sits in a window of `vp`.
@@ -126,12 +195,30 @@ pub fn draw_ritual(s: State, mut v: ui.View<Msg>, vp: ui.Size) {
             }
         }
         if r.phase is .Charged { r.glow(pose, red, mut segs) }
-        v.stack("veins", ui.Box.fill()) { mut v => paint(mut v, segs, vp) }
+        v.stack("veins", ui.Box.fill()) { mut v =>
+            if r.phase is .Ask && r.signing {
+                v.on_drag { ev =>
+                    let p = P { x: (ev.x - ev.rect.x - pose.x) / pose.k, y: (ev.y - ev.rect.y - pose.y) / pose.k }
+                    match ev.kind { .Start => .Some(Msg.InkDown(p)), .Move => .Some(Msg.InkMove(p)), _ => .Some(Msg.InkUp) }
+                }
+                v.describe_label("Sign here")
+            }
+            paint(mut v, segs, vp)
+        }
 
         if r.phase is .Ask { ask(r, mut v, vp, red) }
-        if r.phase is .Charged {
+        if r.bound() {
+            v.key(.Char { ch: 'r' }, ui.Mods {}, .Reroll)
+            v.key(.Char { ch: 'm' }, ui.Mods {}, .Mutate)
+        }
+        v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo)
+        // Once there is a sign the buttons stay put while it breaks into the next.
+        if r.phase is .Charged || (r.phase is .Bind && r.again) {
             v.col("choose", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Center, pad: ui.Insets.all(22.0) }) { mut v =>
-                v.row("two", ui.Box { w: .Fixed { pt: 300.0 }, gap: 10.0, align: .Center }) { mut v =>
+                v.row("two", ui.Box { w: .Fixed { pt: 560.0 }, gap: 10.0, align: .Center }) { mut v =>
+                    act(mut v, red, "reroll", "Reroll", false, .Reroll)
+                    act(mut v, red, "mutate", "Mutate", false, .Mutate)
+                    act(mut v, red, "undo", "Undo", false, .Undo)
                     act(mut v, red, "keep", "Keep it", true, .Keep)
                     act(mut v, red, "burn", "Burn it", false, .Burn)
                 }
@@ -148,22 +235,24 @@ pub fn draw_ritual(s: State, mut v: ui.View<Msg>, vp: ui.Size) {
 
 /// Seconds from one letter lighting up to the next.
 pub const SPELL: f32 = 0.42
+/// Seconds a signature takes to write itself again.
+const WRITE: f32 = 2.6
 
 /// The word shows itself: each letter lights up inside the metal in turn, from the top down, then all
 /// of them fade and it starts over.
 priv fn Ritual.glow(r: Ritual, pose: Pose, pal: Palette, mut out: Vec<Seg>) {
     if r.veins.is_empty() { return }
-    let count = survivors(r.glyphs).len().to_f32()
-    let spoken = count * SPELL
+    let (beat, count) = r.beat()
+    let spoken = count * beat
     let round = spoken + 2.4
     let t = r.t - 0.35
     if t < 0.0 { return }
     t = t - std.f32.floor(t / round) * round
     let fade = 1.0 - ramp(t, spoken + 0.7, spoken + 1.7)
     for q in r.veins {
-        let on = t - q.letter.to_f32() * SPELL
+        let on = t - q.letter.to_f32() * beat
         let b = r.art.work.blades[q.blade]
-        let to = ramp(on, 0.0, SPELL * 1.2)
+        let to = ramp(on, 0.0, beat * 1.2)
         vein(r.art.work, b, pose, to, 1.25, 0.0, pal.ink.with_alpha(0.30 * fade), mut out)
         vein(r.art.work, b, pose, to, 0.52, 0.0, pal.ink.with_alpha(fade), mut out)
     }
@@ -177,14 +266,21 @@ priv fn ask(r: Ritual, mut v: ui.View<Msg>, vp: ui.Size, pal: Palette) {
     })
     let side = std.f32.max((vp.w - 460.0) * 0.5, 16.0)
     v.col("ask", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: side, top: vp.h * 0.13, right: side, bottom: 36.0 } }) { mut v =>
-        v.text_box("h", if r.done { "It is done. Forget it." } else { "What do you want?" }, .Fill, .Hug, h1)
+        v.text_box("h", if r.done { "It is done. Forget it." } else if r.signing { "Sign your name." } else { "What do you want?" }, .Fill, .Hug, h1)
         v.spacer("s1", .Fill, .Fill)
-        v.row("in", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, gap: 10.0 }) { mut v =>
+        v.row("in", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, gap: 10.0, align: .Center }) { mut v =>
+            if r.signing {
+                act(mut v, pal, "write", "Write instead", false, .Rite)
+                act(mut v, pal, "undo", "Undo", false, .Undo)
+                act(mut v, pal, "begin", "Bind", true, .Begin)
+                return
+            }
             v.col("w", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 v.field("word", "Your intention", r.word, ui.FieldSpec { h: .Fixed { pt: 40.0 }, style: box }) { move w => Msg.Word(move w) }
             }
             v.on_key(.Enter, ui.Mods {}, .Begin)
             v.col("b", ui.Box { w: .Fixed { pt: 110.0 }, h: .Fill }) { mut v => act(mut v, pal, "begin", "Bind", true, .Begin) }
+            v.col("s", ui.Box { w: .Fixed { pt: 110.0 }, h: .Fill, justify: .Center }) { mut v => act(mut v, pal, "sign", "Sign instead", false, .Sign) }
         }
     }
 }

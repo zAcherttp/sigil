@@ -14,7 +14,7 @@ priv fn hurry() needs { Pace, std.tasks.Tasks } {
 }
 
 /// What the command line asked for.
-struct Opts { cfg: Cfg, line: Line = .Liquid, skin: Skin = .Void, word: str = "", at: str = "", draw: u64 = 0, after: f32 = 0.0, trace: bool = false, svg: str = "", tab: Tab = .Design, tall: f32 = 150.0, mend: bool = false, size: f32 = 1.0, photo: str = "", along: bool = false, tone: u64 = 4, toned: bool = false, flip: bool = false, thorns: bool = false }
+struct Opts { cfg: Cfg, line: Line = .Liquid, skin: Skin = .Void, word: str = "", at: str = "", draw: u64 = 0, after: f32 = 0.0, trace: bool = false, svg: str = "", tab: Tab = .Design, tall: f32 = 150.0, mend: bool = false, size: f32 = 1.0, photo: str = "", along: bool = false, tone: u64 = 4, toned: bool = false, flip: bool = false, thorns: bool = false, sign: bool = false }
 
 priv fn unit_of(text: str) -> f32 { ui.clamp01((std.num.parse_f64(text) ?? 0.5).to_f32()) }
 
@@ -48,6 +48,7 @@ priv fn read_opts(args: Vec<str>) -> Opts {
             "--along" => o.along = x == "on"
             "--tone" => { o.toned = true; o.skin = .Skin; o.tone = std.num.clamp<u64>(std.num.parse_u64(x) ?? 5, 1, TONES) - 1 }
             "--flip" => o.flip = x == "on"
+            "--sign" => o.sign = x == "on"
             "--own" => o.thorns = x == "on"
             "--mend" => o.mend = x == "on"
             "--after" => o.after = (std.num.parse_f64(x) ?? 0.0).to_f32()
@@ -59,6 +60,22 @@ priv fn read_opts(args: Vec<str>) -> Opts {
     move o
 }
 
+/// The first `part` of a signature, as if the hand were still at it.
+priv fn part_of(hand: Vec<Vec<P>>, part: f32) -> Vec<Vec<P>> {
+    let all: u64 = 0
+    for line in hand { all += line.len() }
+    let left = (all.to_f32() * ui.clamp01(part)).to_u64()
+    let out: Vec<Vec<P>> = []
+    for line in hand {
+        if left < 2 { break }
+        let some = line.clone()
+        some.truncate(left)
+        left -= some.len()
+        out.push(move some)
+    }
+    out
+}
+
 /// The state the window opens on. `--at` starts the ritual partway, for looking at one moment of it.
 priv fn opened(o: Opts) -> State {
     let s = State.open(o.cfg)
@@ -67,9 +84,12 @@ priv fn opened(o: Opts) -> State {
     s.tone = o.tone
     s.size = o.size
     let glyphs = strike(o.word)
-    if !glyphs.is_empty() && (o.at.is_empty() || o.at == "grown") {
-        s.cfg = word_cfg(glyphs)
-        s.word = move glyphs
+    let word = if o.sign { Wish { hand: demo_hand() } } else { Wish.of(glyphs) }
+    if !word.is_empty() && (o.at.is_empty() || o.at == "grown") {
+        s.cfg = wish_cfg(word)
+        if o.cfg.sym != 10 || !(o.cfg.body is .Plain) { s.cfg.sym = o.cfg.sym; s.cfg.body = o.cfg.body }
+        if o.cfg.seed != 7 { s.cfg.seed = o.cfg.seed; s.cfg.detail = o.cfg.seed }
+        s.word = move word
         s.regrow()
     }
     // `--draw N` puts one drawn spine of grower N on a blank stage, to look at it.
@@ -100,12 +120,18 @@ priv fn opened(o: Opts) -> State {
         s.grown = 1.0
         if o.mend { let off = on(mut s, .Mend, ui.Cmds.new<Msg>()); let _ = off.len() }
     } else if !o.at.is_empty() {
-        s.rite = Ritual { phase: .Ask }
-        s.rite.say(o.word.clone())
+        s.rite = Ritual { phase: .Ask, signing: o.sign }
+        if o.sign {
+            s.rite.hand = demo_hand()
+            // `--at ask --after 2` is a signature two seconds into being written.
+            if o.at == "ask" && o.after > 0.0 { s.rite.hand = part_of(s.rite.hand, o.after / 3.0) }
+        } else { s.rite.say(o.word.clone()) }
         if o.at != "ask" { s.rite.begin(s.own) }
         match o.at {
             "strike" => s.rite.t = 0.1
-            "bind" => s.rite.step(9.0)
+            // Nothing is struck from a signature, so that is already breaking.
+            "bind" => if !o.sign { s.rite.step(9.0) }
+            "again" => { s.rite.go(.Charged); s.rite.deal(true, s.own) }
             "glow" => s.rite.go(.Charged)
             "charged" => { s.rite.go(.Charged); s.rite.t = 0.35 + SPELL * survivors(s.rite.glyphs).len().to_f32() }
             "burn" => s.rite.ignite()

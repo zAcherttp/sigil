@@ -43,7 +43,7 @@ pub fn make_sample(i: u64, cfg: Cfg, grow_w: f32, own: Vec<Thorn>) -> Sample {
     if i < AT_LINE {
         // These follow the sliders, so a button always shows what the next stroke will be.
         let far = grow_w * 0.5 / 38.0 - 0.22
-        return Sample { art: build_with(Cfg { form: .Blank, sym: 10, ..cfg }, [], [one(.Spine, GROWERS[i - AT_GROW], 0.80, wave(0.0 - far, far, 0.08))], own), w: grow_w, h: PIC_H, k: 38.0 }
+        return Sample { art: build_with(Cfg { form: .Blank, sym: 10, ..cfg }, Wish {}, [one(.Spine, GROWERS[i - AT_GROW], 0.80, wave(0.0 - far, far, 0.08))], own), w: grow_w, h: PIC_H, k: 38.0 }
     }
     if i < AT_MIRROR {
         // One link and one flame: enough body for the metal to run on, and enough edge to see it.

@@ -1,0 +1,312 @@
+/// A signature as the bones of a sigil. The hand's own line is kept, inked thick going down and thin
+/// going up; horns grow out of its high and low points and its ends run on into needles.
+namespace sigil
+
+/// What a bound sign is made from: the letters of an intention, or the strokes of a signature.
+pub struct Wish { glyphs: Vec<Glyph> = [], hand: Vec<Vec<P>> = [] }
+
+pub fn Wish.of(glyphs: Vec<Glyph>) -> Wish { Wish { glyphs: glyphs.clone() } }
+pub fn Wish.is_empty(w: Wish) -> bool { w.glyphs.is_empty() && w.hand.is_empty() }
+pub fn Wish.twin(w: Wish) -> Wish { Wish { glyphs: w.glyphs.clone(), hand: copy_hand(w.hand) } }
+
+pub fn copy_hand(hand: Vec<Vec<P>>) -> Vec<Vec<P>> {
+    let out: Vec<Vec<P>> = []
+    for line in hand { out.push(line.clone()) }
+    out
+}
+
+/// How far apart the samples of an inked line are, and how many make one link of it.
+const GRAIN: f32 = 0.012
+const LINK: u64 = 8
+/// A stroke shorter than this is a dot.
+const DOT: f32 = 0.05
+
+/// `line` at even steps, with the shake of the hand smoothed out. Its ends stay where they are.
+priv fn steady(line: Vec<P>) -> Vec<P> {
+    let out: Vec<P> = []
+    if line.is_empty() { return out }
+    out.push(line[0])
+    let left = GRAIN
+    for i in 1..line.len() {
+        let a = line[i - 1]
+        let b = line[i]
+        let d = P.dist(a, b)
+        let at: f32 = 0.0
+        while d - at >= left { at += left; left = GRAIN; out.push(P.lerp(a, b, at / d)) }
+        left -= d - at
+    }
+    if P.dist(out[out.len() - 1], line[line.len() - 1]) > GRAIN * 0.4 { out.push(line[line.len() - 1]) }
+    for _ in 0..4u64 {
+        if out.len() < 3 { break }
+        let last = out[0]
+        for i in 1..out.len() - 1 {
+            let p = out[i]
+            let q = out[i + 1]
+            out[i] = P { x: (last.x + 2.0 * p.x + q.x) * 0.25, y: (last.y + 2.0 * p.y + q.y) * 0.25 }
+            last = p
+        }
+    }
+    out
+}
+
+/// How heavy a pen leans at each point of `line`: full going down, light going up.
+priv fn lean_of(line: Vec<P>) -> Vec<f32> {
+    let raw: Vec<f32> = []
+    let n = line.len()
+    for i in 0..n {
+        let a = line[if i < 2 { 0 } else { i - 2 }]
+        let b = line[std.num.min<u64>(i + 2, n - 1)]
+        raw.push(lerp(0.52, 1.30, ramp((b.y - a.y) / std.f32.max(P.dist(a, b), 0.0001), -0.4, 0.95)))
+    }
+    for _ in 0..2u64 {
+        let soft: Vec<f32> = []
+        for i in 0..n {
+            let sum: f32 = 0.0
+            let lo = if i < 5 { 0 } else { i - 5 }
+            let hi = std.num.min<u64>(i + 6, n)
+            for q in lo..hi { sum += raw[q] }
+            soft.push(sum / (hi - lo).to_f32())
+        }
+        raw = move soft
+    }
+    raw
+}
+
+/// Lays `line` down as one unbroken line of links, `ink` wide where the pen leans halfway.
+priv fn Gen.inked(mut g: Gen, line: Vec<P>, lean: Vec<f32>, ink: f32, group: u64) {
+    let n = line.len()
+    let i: u64 = 0
+    while i + 1 < n {
+        let to = std.num.min<u64>(i + LINK, n - 1)
+        let at = g.w.pts.len()
+        for q in i..to + 1 { g.w.pts.push(line[q]) }
+        g.w.blades.push(Blade { at, n: to - i + 1, w: ink * lean[i], w1: ink * lean[to], prof: .Limb, t0: 0.0, t1: 0.3, solo: false, group })
+        i = to
+    }
+}
+
+/// A dot is a small dagger.
+priv fn Gen.dot(mut g: Gen, p: P, up: f32, ink: f32) {
+    let (s, c) = std.f32.sin_cos(up)
+    let far = std.f32.max(ink * 5.5, 0.05)
+    let _ = g.through([P { x: p.x + c * far, y: p.y + s * far }, p, P { x: p.x - c * far, y: p.y - s * far }], ink * 1.5, .Moon, 0.2, 0.4)
+}
+
+/// The signature as it is being written: the line in metal, nothing grown on it.
+pub fn written(hand: Vec<Vec<P>>) -> Design {
+    let g = Gen.new(Cfg { form: .Blank, seed: 3, detail: 3 })
+    for i in 0..hand.len() {
+        let line = steady(hand[i])
+        if path_len(line) < DOT { if !line.is_empty() { g.dot(line[0], -1.4, 0.013) } } else { g.inked(line, lean_of(line), 0.013, i + 1) }
+    }
+    let d = Design { work: move g.w }
+    d.seal()
+    move d
+}
+
+/// Whether there is enough of a signature to make something of.
+pub fn signed(hand: Vec<Vec<P>>) -> bool {
+    let sum: f32 = 0.0
+    for line in hand { sum += path_len(line) }
+    sum > 0.35
+}
+
+/// The settings a signature is first bound with: as it was written, so its owner knows it again.
+pub fn hand_cfg(hand: Vec<Vec<P>>) -> Cfg {
+    let h: u64 = 11
+    for line in hand { for p in line { h = scramble(h ^ ((p.x + 9.0) * 500.0).to_u64() ^ (((p.y + 9.0) * 500.0).to_u64() << 20)) } }
+    Cfg { form: .Blank, seed: h % 1000000, detail: h % 1000000, growth: 0.5, thorns: 0.55, curl: 0.4, weight: 0.5, flow: 0.18, chaos: 0.3, sym: 10 }
+}
+
+/// The bodies a reroll puts a signature in. In all but the first it stands on end, its foot on the
+/// axis, and the mirror hides it.
+pub fn hand_body(seed: u64) -> (Body, u64) {
+    match scramble(seed ^ 19) % 9 {
+        0 | 1 => (.Plain, 10), 2 | 3 => (.Plain, 11), 4 => (.Uneven, 11), 5 => (.Serpent, 11), 6 => (.Crescent, 11), 7 => (.Plain, 31), _ => (.Plain, 51)
+    }
+}
+
+/// How a signature is set down: `flat` as written, or on end along the axis.
+struct Seat { mid: P, base: f32, kx: f32, ky: f32, flat: bool, tall: bool }
+
+priv fn Seat.put(s: Seat, p: P) -> P {
+    if s.flat { return P { x: (p.x - s.mid.x) * s.kx, y: (p.y - s.base) * s.ky } }
+    // One written down the page already stands; the rest are turned to read from the top.
+    let q = if s.tall { P { x: (p.x - s.base) * s.kx, y: (p.y - s.mid.y) * s.ky } } else { P { x: (s.base - p.y) * s.ky, y: (p.x - s.mid.x) * s.kx } }
+    // Tall letters lift at the head and fall at the foot: ribs, not rungs.
+    P { x: q.x, y: q.y + lerp(-0.62, 0.72, ui.clamp01(q.y / 1.7 + 0.5)) * q.x * (0.35 + std.f32.abs(q.x)) }
+}
+
+/// The value a `part` of `xs` lie under.
+priv fn quantile(xs: Vec<f32>, part: f32) -> f32 {
+    let all = xs.clone()
+    all.sort()
+    all[(part * (all.len() - 1).to_f32()).to_u64()]
+}
+
+priv fn seat_of(hand: Vec<Vec<P>>, flat: bool) -> Seat {
+    let xs: Vec<f32> = []
+    let ys: Vec<f32> = []
+    for line in hand { for p in line { xs.push(p.x); ys.push(p.y) } }
+    let (x0, x1, y0, y1) = (quantile(xs, 0.0), quantile(xs, 1.0), quantile(ys, 0.0), quantile(ys, 1.0))
+    let mid = P { x: (x0 + x1) * 0.5, y: (y0 + y1) * 0.5 }
+    let w = std.f32.max(x1 - x0, 0.05)
+    let h = std.f32.max(y1 - y0, 0.05)
+    // The line the letters stand on, whatever hangs below it.
+    let foot = quantile(ys, 0.80)
+    if flat { let k = 1.7 / std.f32.max(w, h * 1.2); return Seat { mid, base: foot, kx: k, ky: k, flat, tall: false } }
+    if h > w * 1.5 { let k = 1.7 / h; return Seat { mid, base: x0, kx: k, ky: k, flat, tall: true } }
+    let k = 1.7 / w
+    Seat { mid, base: foot, kx: k, ky: std.f32.min(k * 1.35, 0.72 / std.f32.max(foot - y0, 0.05)), flat, tall: false }
+}
+
+/// A high or low point of the line, where a horn can leave it.
+@derive(Copy)
+struct Peak { line: u64, at: u64, out: f32, score: f32 }
+
+/// Grows a sign out of `hand`, before symmetry. Returns the links that are the signature itself, in
+/// the order it was written.
+pub fn sign(mut g: Gen, hand: Vec<Vec<P>>) -> Vec<Vein> {
+    let veins: Vec<Vein> = []
+    let flat = g.cfg.sym == 10 && g.cfg.body is .Plain
+    let seat = seat_of(hand, flat)
+    let lines: Vec<Vec<P>> = []
+    let leans: Vec<Vec<f32>> = []
+    let sum: f32 = 0.0
+    for line in hand {
+        // The pen leans by how the hand moved, not by how the piece is turned.
+        let small = Seat { flat: true, tall: false, base: seat.mid.y, ..seat }
+        let level: Vec<P> = []
+        for p in line { level.push(small.put(p)) }
+        let even = steady(level)
+        leans.push(lean_of(even))
+        let set: Vec<P> = []
+        for p in even { set.push(seat.put(P { x: p.x / seat.kx + seat.mid.x, y: p.y / seat.ky + seat.mid.y })) }
+        sum += path_len(set)
+        lines.push(move set)
+    }
+    // A long, busy signature gets a finer pen, or its loops would close.
+    let ink = std.num.clamp<f32>(0.125 / std.f32.max(sum, 0.1), 0.0072, 0.020) * (0.55 + 0.9 * g.cfg.weight) * (if flat { 0.78 } else { 1.0 })
+    let up: f32 = if flat || seat.tall { 0.0 - std.f32.HALF_PI } else { 0.0 }
+    for i in 0..lines.len() {
+        if path_len(lines[i]) < DOT { continue }
+        let from = g.w.blades.len()
+        g.inked(lines[i], leans[i], ink, i + 1)
+        for b in from..g.w.blades.len() { veins.push(Vein { blade: b, letter: veins.len() }) }
+    }
+    for i in 0..lines.len() { if path_len(lines[i]) < DOT && !lines[i].is_empty() { g.dot(lines[i][0], up, ink) } }
+
+    // The points that stand out furthest, up and down, each clear of the others.
+    let peaks: Vec<Peak> = []
+    for i in 0..lines.len() {
+        let n = lines[i].len()
+        if n < 16 { continue }
+        for q in 5..n - 5 {
+            for way in [-1.0f32, 1.0f32] {
+                if way > 0.0 && !flat { continue }
+                let (high, o): (f32, f32) = if flat { (lines[i][q].y * way, up * (0.0 - way)) } else { (lines[i][q].x, 0.0) }
+                let o = if flat { std.f32.HALF_PI * way } else { o }
+                let top = true
+                for e in [q - 5, q - 2, q + 2, q + 5] { if (if flat { lines[i][e].y * way } else { lines[i][e].x }) > high { top = false } }
+                if top && high > 0.02 { peaks.push(Peak { line: i, at: q, out: o, score: high }) }
+            }
+        }
+    }
+    let most = 3 + (g.cfg.growth * 9.0).to_u64()
+    let taken: Vec<P> = []
+    for _ in 0..most {
+        let best: f32 = -1.0
+        let pick = peaks.len()
+        for i in 0..peaks.len() {
+            let p = lines[peaks[i].line][peaks[i].at]
+            let clear = true
+            for t in taken { if P.dist(t, p) < 0.17 { clear = false } }
+            if clear && peaks[i].score > best { best = peaks[i].score; pick = i }
+        }
+        if pick == peaks.len() { break }
+        let k = peaks[pick]
+        let line = lines[k.line]
+        let p = line[k.at]
+        taken.push(p)
+        let along = std.f32.atan2(line[k.at + 2].y - line[k.at - 2].y, line[k.at + 2].x - line[k.at - 2].x)
+        // It leaves along the line, away from the middle, and turns outward.
+        let away = if flat { p.x * std.f32.cos(along) } else { p.y * std.f32.sin(along) }
+        let head = if away < 0.0 { along + std.f32.PI } else { along }
+        let turn: f32 = if std.f32.sin(k.out - head) < 0.0 { -1.0 } else { 1.0 }
+        let long = (0.20 + 0.55 * std.f32.min(k.score, 0.7)) * g.r.range(0.75, 1.3) * (0.55 + 0.9 * g.cfg.thorns)
+        let b = g.sweep(Sweep { from: p, head: head + turn * 0.30, len: long, k0: turn * g.r.range(0.8, 1.5), k1: turn * g.r.range(-2.2, 1.0), w: ink * 1.5, t0: 0.3, t1: 0.7 })
+        g.dress(b, 0.12, 0.70, 1 + (g.cfg.growth * 2.4).to_u64(), .Both, std.f32.min(0.17, long * 0.5))
+    }
+
+    // Every stroke is drawn on past where the pen stopped, the first and the last of them furthest.
+    for i in 0..lines.len() {
+        let n = lines[i].len()
+        if path_len(lines[i]) < DOT || n < 5 { continue }
+        for end in 0..2u64 {
+            let (p, q) = if end == 0 { (lines[i][0], lines[i][4]) } else { (lines[i][n - 1], lines[i][n - 5]) }
+            let great = (end == 0 && i == 0) || (end == 1 && i + 1 == lines.len())
+            let turn: f32 = if g.r.chance(0.5) { 1.0 } else { -1.0 }
+            let long = (if great { 0.62 } else { 0.20 }) * g.r.range(0.8, 1.25)
+            let lean = leans[i][if end == 0 { 0 } else { n - 1 }]
+            let b = g.sweep(Sweep { from: p, head: std.f32.atan2(p.y - q.y, p.x - q.x), len: long, k0: turn * 0.4, k1: turn * g.r.range(-2.6, 1.8), w: ink * lean * 1.05, t0: 0.3, t1: 0.8 })
+            if great { g.dress(b, 0.15, 0.75, 2 + (g.cfg.growth * 2.5).to_u64(), .Both, 0.17) }
+        }
+    }
+
+    if flat {
+        // One long blade under it all, as people have always finished a signature.
+        let (x0, x1) = (-0.85f32, 0.85f32)
+        let dip = g.r.range(0.03, 0.07)
+        let b = g.through([P { x: x0 - g.r.range(0.12, 0.28), y: g.r.range(0.10, 0.22) }, P { x: x0 * 0.55, y: dip }, P { x: 0.0, y: dip * 0.5 }, P { x: x1 * 0.55, y: dip }, P { x: x1 + g.r.range(0.16, 0.34), y: g.r.range(-0.12, 0.14) }], ink * 1.7, .Moon, 0.4, 0.8)
+        g.dress(b, 0.14, 0.86, 2 + (g.cfg.growth * 6.0).to_u64(), .Right, 0.20)
+        let c = g.bow(P { x: g.r.range(-0.55, -0.35), y: dip + 0.02 }, P { x: g.r.range(0.30, 0.60), y: dip + 0.02 }, g.r.range(-0.16, -0.10), 0.22, ink * 1.4, 0.5, 0.9)
+        g.dress(c, 0.3, 0.7, 1 + (g.cfg.growth * 3.0).to_u64(), .Right, 0.20)
+        return veins
+    }
+    // On end it stands on a spine, with horns at the head and the foot.
+    let ray = g.cfg.sym / 10 > 1
+    let spine = g.through([P { x: 0.0, y: -1.30 }, P { x: 0.0, y: -0.5 }, P { x: 0.0, y: 0.5 }, P { x: 0.0, y: if ray { 0.95 } else { 1.34 } }], ink * 1.7, .Moon, 0.0, 0.4)
+    g.solo(spine)
+    for v in [-1.0f32, 1.0f32] {
+        if ray && v > 0.0 { continue }
+        let b = g.sweep(Sweep { from: P { x: 0.0, y: v * 0.80 }, head: v * g.r.range(0.35, 0.9), len: g.r.range(0.5, 0.75), k0: v * -0.9, k1: v * g.r.range(2.0, 3.4), pow: 1.1, w: ink * 2.0, t0: 0.5, t1: 0.95 })
+        g.dress(b, 0.12, 0.75, 2 + (g.cfg.growth * 2.5).to_u64(), if v > 0.0 { .Left } else { .Right }, 0.22)
+    }
+    // One of several stands on the centre, and keeps to its own share of the circle.
+    if ray && g.cfg.body is .Plain {
+        let share = std.f32.tan(std.f32.PI / (g.cfg.sym / 10).to_f32())
+        for i in 0..g.w.pts.len() {
+            let p = g.w.pts[i]
+            let y = p.y - 1.02
+            let most = 0.05 + 0.80 * share * std.f32.abs(y)
+            g.w.pts[i] = P { x: p.x / std.f32.sqrt(1.0 + (p.x / most) * (p.x / most)), y }
+        }
+    }
+    veins
+}
+
+/// Somebody's signature, for looking at one without a hand: a capital, a run of loops, a dot and a
+/// stroke across.
+pub fn demo_hand() -> Vec<Vec<P>> {
+    let first: Vec<P> = []
+    let cap = [P { x: -0.52, y: -0.30 }, P { x: -0.62, y: -0.40 }, P { x: -0.78, y: -0.30 }, P { x: -0.72, y: -0.12 }, P { x: -0.58, y: 0.04 }, P { x: -0.66, y: 0.22 }, P { x: -0.86, y: 0.16 }, P { x: -0.74, y: 0.04 }, P { x: -0.50, y: 0.10 }]
+    for i in 0..cap.len() - 1 {
+        let a = cap[if i == 0 { 0 } else { i - 1 }]
+        let e = cap[std.num.min<u64>(i + 2, cap.len() - 1)]
+        for j in 0..10u64 { let t = j.to_f32() / 10.0; first.push(P { x: spline(a.x, cap[i].x, cap[i + 1].x, e.x, t), y: spline(a.y, cap[i].y, cap[i + 1].y, e.y, t) }) }
+    }
+    // Loops of different heights, as in "gill".
+    let high = [0.07f32, 0.05, 0.22, 0.24, 0.06, 0.05]
+    for i in 0..high.len() {
+        for j in 0..24u64 {
+            let t = j.to_f32() / 24.0
+            let a = std.f32.TAU * t
+            let h = high[i]
+            first.push(P { x: -0.50 + (i.to_f32() + t) * 0.17 + 0.055 * std.f32.sin(a), y: 0.10 - h * (1.0 - std.f32.cos(a)) + (if i == 1 { 0.10 * std.f32.sin(a * 0.5) } else { 0.0 }) })
+        }
+    }
+    for j in 0..14u64 { let t = j.to_f32() / 13.0; first.push(P { x: 0.52 + 0.36 * t, y: 0.10 - 0.16 * t * t }) }
+    let across: Vec<P> = []
+    for j in 0..20u64 { let t = j.to_f32() / 19.0; across.push(P { x: -0.16 + 0.62 * t, y: -0.16 - 0.06 * std.f32.sin(t * 3.0) }) }
+    [move first, [P { x: 0.44, y: -0.18 }, P { x: 0.445, y: -0.175 }], move across]
+}

@@ -50,7 +50,7 @@ test "a drawn thorn grows in place of the built-in ones and survives being kept"
     assert own[0].pts[0] == P { x: 0.0, y: 0.0 } && own[0].pts.len() == 25
     assert read_thorn([P { x: 0.2, y: 0.9 }, P { x: 0.21, y: 0.9 }]).pts.is_empty()
     let cfg = Cfg { form: .Link, seed: 7, detail: 7 }
-    let d = build_with(cfg, [], [], own)
+    let d = build_with(cfg, Wish {}, [], own)
     assert !(d.work.blades.len() == build(cfg, [], []).work.blades.len() && d.work.pts[d.work.pts.len() - 1] == build(cfg, [], []).work.pts[build(cfg, [], []).work.pts.len() - 1])
     assert fuse(d, 0.5, 200.0).parts == 1
     let back = thorns_from(thorns_text(own))

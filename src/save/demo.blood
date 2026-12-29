@@ -31,8 +31,8 @@ pub fn Demo.new() -> Demo {
         stroke_of(.Blade, 1.1, [P { x: 0.0, y: -0.26 }, P { x: 0.0, y: -0.58 }, P { x: 0.0, y: -0.92 }])
         stroke_of(.Blade, 0.9, [P { x: 0.0, y: 0.56 }, P { x: 0.0, y: 0.76 }, P { x: 0.0, y: 0.98 }])
     ]
-    let base = build_with(cfg, [], [], own)
-    let last = build_with(cfg, [], marks, own)
+    let base = build_with(cfg, Wish {}, [], own)
+    let last = build_with(cfg, Wish {}, marks, own)
     let r = Reel.new("", cfg, move base, marks, last, Lay {}, .Liquid, Skin.Void.palette())
     r.times = [3.2, 2.4, 0.8, 0.7, 0.6]
     let drawn: f32 = 0.0
