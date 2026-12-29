@@ -19,7 +19,7 @@ pub const BREAKS: [Break; 10] = [.Rupture, .Snap, .Dread, .Crackle, .Wrong, .Out
 pub const BREAK_NAMES: [str; 10] = ["Rupture", "Before", "Slow dread", "Knuckles", "Wrong way", "Spine out", "Fingers in", "Out of socket", "Whip", "Silence"]
 
 pub fn Break.lasts(b: Break) -> f32 {
-    match b { .Rupture => 2.10, .Snap => CRACK_TIME, .Dread => 2.60, .Crackle => 1.80, .Wrong => 1.95, .Outward => 1.80, .Inward => 1.80, .Socket => 1.70, .Whip => 1.90, .Silence => 2.30 }
+    match b { .Rupture => 3.0 * BEAT, .Snap => CRACK_TIME, .Dread => 2.60, .Crackle => 1.80, .Wrong => 1.95, .Outward => 1.80, .Inward => 1.80, .Socket => 1.70, .Whip => 1.90, .Silence => 2.30 }
 }
 
 /// A blade as a chain: where its root is, and each segment's heading, length and thickness.
@@ -209,15 +209,18 @@ priv fn snap(s: f32) -> f32 {
 /// How far bone `q` has come: it creeps the whole time, and most of the way it goes in two cracks.
 pub fn Limb.gone(l: Limb, q: u64, t: f32) -> f32 { 0.30 * ramp(t, 0.08, 1.45) + 0.42 * snap(t - BEATS[l.one[q]]) + 0.28 * snap(t - BEATS[l.two[q]]) }
 
-/// Rupture's four blows: one alone, two close together, and the last after a held breath.
-const BLOWS: [f32; 4] = [0.86, 1.12, 1.24, 1.58]
+/// Rupture is three even beats: it strains, it cracks, it slams shut. Everything is over by the end of
+/// the third.
+pub const BEAT: f32 = 0.5
+/// What has little to do breaks on the second beat, what has far to go on the third.
+const BLOWS: [f32; 2] = [0.5, 1.0]
 /// When the body hauls itself back against the pull. Closer together as it tires.
-const HAULS: [f32; 5] = [0.20, 0.45, 0.65, 0.98, 1.38]
+const HAULS: [f32; 4] = [0.11, 0.29, 0.58, 0.78]
 
 /// How hard the whole body is fighting at `t`, 0 to 1: it takes hold fast and is dragged loose slowly.
 pub fn fight(t: f32) -> f32 {
     let most: f32 = 0.0
-    for h in HAULS { most = std.f32.max(most, ramp(t, h, h + 0.075) * (1.0 - ramp(t, h + 0.095, h + 0.25))) }
+    for h in HAULS { most = std.f32.max(most, ramp(t, h, h + 0.075) * (1.0 - ramp(t, h + 0.095, h + 0.20))) }
     most
 }
 
@@ -238,7 +241,8 @@ const STOP: f32 = 0.034
 /// Which blow takes this limb. What has least to do goes first and quietly; what has furthest to go
 /// holds out longest and is the last to break.
 priv fn Limb.own_blow(l: Limb) -> f32 {
-    BLOWS[std.num.clamp<f32>(l.far * 3.1 + l.out() * 0.9 + 0.35 * std.f32.sin(l.mid.x * 2.3 + l.mid.y * 3.1), 0.0, 3.0).to_u64()]
+    let score = l.far * 3.1 + l.out() * 0.9 + 0.35 * std.f32.sin(l.mid.x * 2.3 + l.mid.y * 3.1)
+    BLOWS[if score < 1.3 { 0 } else { 1 }]
 }
 
 /// How hard the limb is being thrown at this instant, 0 to 1.
@@ -338,7 +342,7 @@ pub fn Crack.pose(c: Crack) -> Design {
     // The body recoils as a whole only on the three breaks that lead each run of them.
     let jolt: f32 = 0.0
     let hits: [f32; 3] = match c.way {
-        .Rupture => [BLOWS[0] + STOP, BLOWS[2] + STOP, BLOWS[3] + STOP]
+        .Rupture => [BLOWS[0] + STOP, BLOWS[1] + STOP, 99.0]
         .Snap => [BEATS[0], BEATS[3], BEATS[6]]
         .Dread => [BEATS[0] / SLOW, BEATS[3] / SLOW, BEATS[6] / SLOW]
         .Socket => [BEATS[0], BEATS[3], BEATS[6]]
@@ -353,7 +357,7 @@ pub fn Crack.pose(c: Crack) -> Design {
     let way = c.way
     let lean = jolt * 0.010
     // Fighting, it draws itself in and its flesh bunches; dragged, it is let out again.
-    let grip = if c.way is .Rupture { 1.0 - 0.030 * fight(t) * (1.0 - ramp(t, 1.45, 1.60)) } else { 1.0 }
+    let grip = if c.way is .Rupture { 1.0 - 0.030 * fight(t) * (1.0 - ramp(t, 0.90, 1.0)) } else { 1.0 }
     let (sl, cl) = std.f32.sin_cos(lean)
     let n = c.limbs.len()
     let all: Vec<Node> = Vec.filled<Node>(n * (SEGS + 1), Node { x: 0.0, y: 0.0, r: 0.0 })
