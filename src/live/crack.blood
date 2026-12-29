@@ -14,12 +14,12 @@ pub const CRACK_TIME: f32 = 1.62
 /// Takes on the one idea: the same metal, bones nobody sees, and joints that crack it into its new
 /// shape. They differ in when a joint gives, how it gives, and how that runs through the body.
 @derive(Copy, Eq)
-pub enum Break { Snap, Dread, Crackle, Wrong, Outward, Inward, Socket, Whip, Silence }
-pub const BREAKS: [Break; 9] = [.Snap, .Dread, .Crackle, .Wrong, .Outward, .Inward, .Socket, .Whip, .Silence]
-pub const BREAK_NAMES: [str; 9] = ["Now", "Slow dread", "Knuckles", "Wrong way", "Spine out", "Fingers in", "Out of socket", "Whip", "Silence"]
+pub enum Break { Rupture, Snap, Dread, Crackle, Wrong, Outward, Inward, Socket, Whip, Silence }
+pub const BREAKS: [Break; 10] = [.Rupture, .Snap, .Dread, .Crackle, .Wrong, .Outward, .Inward, .Socket, .Whip, .Silence]
+pub const BREAK_NAMES: [str; 10] = ["Rupture", "Before", "Slow dread", "Knuckles", "Wrong way", "Spine out", "Fingers in", "Out of socket", "Whip", "Silence"]
 
 pub fn Break.lasts(b: Break) -> f32 {
-    match b { .Snap => CRACK_TIME, .Dread => 2.60, .Crackle => 1.80, .Wrong => 1.95, .Outward => 1.80, .Inward => 1.80, .Socket => 1.70, .Whip => 1.90, .Silence => 2.30 }
+    match b { .Rupture => 2.05, .Snap => CRACK_TIME, .Dread => 2.60, .Crackle => 1.80, .Wrong => 1.95, .Outward => 1.80, .Inward => 1.80, .Socket => 1.70, .Whip => 1.90, .Silence => 2.30 }
 }
 
 /// A blade as a chain: where its root is, and each segment's heading, length and thickness.
@@ -33,7 +33,7 @@ struct Hinge { on: u64, node: u64, off: P }
 /// A blade on its way from one chain to another. `one` and `two` are the beats each bone snaps on.
 pub struct Limb { a: Chain, b: Chain, one: [u64; 4], two: [u64; 4], seed: f32, group: u64, still: bool, mid: P, ha: Option<Hinge> = Option.None, hb: Option<Hinge> = Option.None }
 
-pub struct Crack { limbs: Vec<Limb> = [], order: Vec<u64> = [], way: Break = .Snap, t: f32 = 0.0, seed: u64 = 1 }
+pub struct Crack { limbs: Vec<Limb> = [], order: Vec<u64> = [], way: Break = .Rupture, t: f32 = 0.0, seed: u64 = 1 }
 
 /// Blade `b` as a chain of equal steps.
 priv fn chain_of(nodes: [Node], b: Bound) -> Chain {
@@ -195,6 +195,22 @@ priv fn snap(s: f32) -> f32 {
 /// How far bone `q` has come: it creeps the whole time, and most of the way it goes in two cracks.
 pub fn Limb.gone(l: Limb, q: u64, t: f32) -> f32 { 0.30 * ramp(t, 0.08, 1.45) + 0.42 * snap(t - BEATS[l.one[q]]) + 0.28 * snap(t - BEATS[l.two[q]]) }
 
+/// Rupture's four blows: one alone, two close together, and the last after a held breath.
+const BLOWS: [f32; 4] = [0.42, 0.68, 0.80, 1.14]
+/// How long everything stops dead as a joint bursts, before it flies.
+const STOP: f32 = 0.034
+
+/// Which blow takes this limb: the core first, the furthest limbs last.
+priv fn Limb.blow(l: Limb) -> f32 {
+    BLOWS[std.num.clamp<f32>(l.out() * 2.9 + 0.9 * std.f32.sin(l.seed * 5.1) + 0.3, 0.0, 3.0).to_u64()]
+}
+
+/// How hard the limb is being thrown at this instant, 0 to 1.
+priv fn Limb.flung(l: Limb, t: f32) -> f32 {
+    let s = (t - l.blow() - STOP - 0.035) / 0.042
+    std.f32.exp(0.0 - s * s)
+}
+
 /// Slow dread is the same score played at this speed, with breaks as sharp as ever.
 const SLOW: f32 = 0.62
 
@@ -205,6 +221,7 @@ priv fn Limb.out(l: Limb) -> f32 { ui.clamp01(std.f32.sqrt(l.mid.x * l.mid.x + l
 priv fn Limb.gives(l: Limb, way: Break, q: u64) -> f32 {
     let k = q.to_f32()
     match way {
+        .Rupture => l.blow() + k * 0.012
         .Snap | .Socket | .Whip => BEATS[l.one[q]]
         .Dread => BEATS[l.one[q]] / SLOW
         .Crackle => 0.20 + BEATS[l.one[q]] * 0.70
@@ -220,6 +237,16 @@ priv fn Limb.come(l: Limb, way: Break, i: u64, t: f32) -> f32 {
     let q = std.num.min<u64>(i / BONE, 3)
     let s = t - l.gives(way, q)
     match way {
+        // Loaded like spring steel, bending the wrong way all along its length. It holds, bursts,
+        // is thrown well past where it was going, and rings there: stiff at the root, wild at the tip.
+        .Rupture => {
+            let u = std.num.min<u64>(i, SEGS).to_f32() / SEGS.to_f32()
+            let load = 0.34 * (0.30 + 0.70 * u)
+            let e = t - l.blow() - u * 0.045
+            if e < 0.0 { 0.0 - load * ramp(e, -0.44, -0.03) }
+            else if e < STOP { 0.0 - load }
+            else { 1.0 - (1.0 + load) * std.f32.exp((STOP - e) * lerp(19.0, 7.2, u)) * std.f32.cos((e - STOP) * 36.0) }
+        }
         .Snap | .Socket => l.gone(q, t)
         // Long strain, and the draw back before each break is one you can see coming.
         .Dread => {
@@ -261,7 +288,7 @@ pub fn Crack.done(c: Crack) -> bool { c.t >= c.way.lasts() }
 /// How freely the metal runs together, times what it does at rest.
 pub fn Crack.melt(c: Crack) -> f32 {
     let end = c.way.lasts()
-    let most: f32 = match c.way { .Whip => 0.95, .Silence => 0.80, .Crackle => 0.40, _ => 0.55 }
+    let most: f32 = match c.way { .Rupture => 0.70, .Whip => 0.95, .Silence => 0.80, .Crackle => 0.40, _ => 0.55 }
     1.0 + most * ramp(c.t, 0.05, 0.45) * (1.0 - ramp(c.t, end - 0.55, end))
 }
 
@@ -272,6 +299,7 @@ pub fn Crack.pose(c: Crack) -> Design {
     // The body recoils as a whole only on the three breaks that lead each run of them.
     let jolt: f32 = 0.0
     let hits: [f32; 3] = match c.way {
+        .Rupture => [BLOWS[0] + STOP, BLOWS[2] + STOP, BLOWS[3] + STOP]
         .Snap => [BEATS[0], BEATS[3], BEATS[6]]
         .Dread => [BEATS[0] / SLOW, BEATS[3] / SLOW, BEATS[6] / SLOW]
         .Socket => [BEATS[0], BEATS[3], BEATS[6]]
@@ -292,7 +320,8 @@ pub fn Crack.pose(c: Crack) -> Design {
     for i in c.order {
         let l = c.limbs[i]
         let at = i * (SEGS + 1)
-        let first = if l.still { 1.0 } else { l.come(way, 0, t) }
+        // A root slides along the flesh it hangs from; thrown past the end of it, it would come away.
+        let first = if l.still { 1.0 } else if way is .Rupture { ui.clamp01(l.come(way, 0, t)) } else { l.come(way, 0, t) }
         let p = P.lerp(l.a.root, l.b.root, first)
         if l.ha is .Some(a) { if l.hb is .Some(b) {
             let e = all[a.on * (SEGS + 1) + a.node]
@@ -306,16 +335,19 @@ pub fn Crack.pose(c: Crack) -> Design {
             let far = std.f32.min(0.022 + 0.10 * l.b.len[0] * SEGS.to_f32(), 0.075) * loose
             p = P { x: p.x + std.f32.cos(h) * far - std.f32.sin(h) * far * 0.5, y: p.y + std.f32.sin(h) * far + std.f32.cos(h) * far * 0.5 }
         }
+        // Metal draws out thin as it is thrown.
+        let thrown = if way is .Rupture && !l.still && l.group == 0 { l.flung(t) } else { 0.0 }
         for q in 0..SEGS + 1 {
             let bone = std.num.min<u64>(q / BONE, 3)
             let g = if l.still { 1.0 } else { l.come(way, q, t) }
-            all[at + q] = Node { x: p.x, y: p.y, r: std.f32.max(lerp(l.a.r[q], l.b.r[q], g), 0.0) }
+            all[at + q] = Node { x: p.x, y: p.y, r: std.f32.max(lerp(l.a.r[q], l.b.r[q], g), 0.0) * (1.0 - 0.24 * thrown) }
             if q == SEGS { break }
 // A joint trembles only while it is about to give, and then it is still.
-            let soon = if way is .Crackle || way is .Whip { 1.0 } else { t - l.gives(way, bone) }
+            let soon = if way is .Crackle || way is .Whip || way is .Rupture { 1.0 } else { t - l.gives(way, bone) }
             let shake = if l.still || l.group != 0 || soon > 0.0 || soon < -0.13 { 0.0 } else { 0.020 * ramp(soon, -0.13, -0.02) * std.f32.sin(t * 84.0 + l.seed) }
             let h = lerp(l.a.head[q], l.b.head[q], g) + shake
             let len = std.f32.max(lerp(l.a.len[q], l.b.len[q], g), 0.0)
+            len = len * (1.0 + 0.34 * thrown)
             if loose > 0.0 { len = len * (1.0 + 0.10 * loose) }
             p = P { x: p.x + std.f32.cos(h) * len, y: p.y + std.f32.sin(h) * len }
         }
@@ -333,6 +365,16 @@ pub fn Crack.pose(c: Crack) -> Design {
         if l.still { continue }
         for q in 1..4u64 {
             let s = t - l.gives(way, q)
+            if way is .Rupture {
+                // Flesh bursts at the joint, wide, and the torn lips stand out in burrs until it closes.
+                let wide = if s < 0.0 || s > 0.46 { 0.0 } else { ramp(s, 0.0, 0.022) * (1.0 - ramp(s, 0.13, 0.46)) }
+                let torn = r.chance(0.36)
+                let e = out.nodes[at + q * BONE]
+                if wide <= 0.02 || !torn || e.r < 0.011 { continue }
+                let back = out.nodes[at + q * BONE - 1]
+                burst(mut out, e, back, wide, l.seed + q.to_f32() * 1.7)
+                continue
+            }
             let open = if s < 0.0 || s > 0.26 { 0.0 } else { ramp(s, 0.0, 0.03) * (1.0 - ramp(s, 0.05, 0.26)) }
             let torn = r.chance(0.30)
             let e = out.nodes[at + q * BONE]
@@ -356,6 +398,35 @@ priv fn wrap(nodes: [Node], at: u64, w: f32, group: u64) -> Bound {
         h = std.hash.mix64(h ^ e.r.to_bits().to_u64())
     }
     Bound { lo, hi, hash: h, at, n: nodes.len() - at, w, group }
+}
+
+/// A joint blown open: a wide ragged gash most of the way through the limb, never all of it, and spurs of torn metal thrown out of it.
+priv fn burst(mut d: Design, e: Node, back: Node, open: f32, seed: f32) {
+    let along = std.f32.atan2(e.y - back.y, e.x - back.x)
+    let (s, c) = std.f32.sin_cos(along + std.f32.HALF_PI + 0.35 * std.f32.sin(seed * 3.0))
+    let at = d.cut_nodes.len()
+    let far = e.r * 1.35
+    for i in 0..7u64 {
+        let u = i.to_f32() / 3.0 - 1.0
+        let across = (u * 0.80 - 0.55) * (if std.f32.sin(seed * 13.0) > 0.0 { 1.0 } else { -1.0 })
+        let jag = e.r * 0.50 * std.f32.sin(seed * 7.0 + i.to_f32() * 2.4)
+        let thick = open * std.f32.min(e.r * 0.40, 0.0135) * (1.0 - 0.8 * u * u)
+        d.cut_nodes.push(Node { x: e.x + c * far * across - s * jag, y: e.y + s * far * across + c * jag, r: std.f32.max(thick, 0.0) })
+    }
+    d.cut_bounds.push(wrap(d.cut_nodes.view_of(), at, 0.004, 0))
+    for k in 0..3u64 {
+        let side: f32 = if (k + (seed * 10.0).to_u64()) % 2 == 0 { 1.0 } else { -1.0 }
+        let head = along + side * (0.75 + 0.55 * std.f32.sin(seed * 11.0 + k.to_f32() * 2.0))
+        let long = open * std.f32.min(0.045 + e.r * 2.4, 0.13) * (0.65 + 0.35 * std.f32.sin(seed * 5.0 + k.to_f32() * 4.0))
+        let from = d.nodes.len()
+        for i in 0..6u64 {
+            let u = i.to_f32() / 5.0
+            let h = head + side * 0.7 * u
+            let step = long * u
+            d.nodes.push(Node { x: e.x + std.f32.cos(h) * step, y: e.y + std.f32.sin(h) * step, r: e.r * 0.46 * open * (1.0 - u) * (1.0 - u) + 0.0012 * (1.0 - u) })
+        }
+        d.bounds.push(wrap(d.nodes.view_of(), from, e.r * 0.46, 0))
+    }
 }
 
 /// A jagged split across the limb at `e`, whose bone came from `back`.

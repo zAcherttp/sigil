@@ -8,7 +8,7 @@ test "a broken body starts as the old art and sets into the new" {
     let (lo, hi) = c.pose().frame()
     let (alo, ahi) = a.frame()
     assert P.dist(lo, alo) < 0.03 && P.dist(hi, ahi) < 0.03
-    c.t = CRACK_TIME
+    c.t = c.way.lasts()
     assert c.done()
     let last = c.pose()
     let (elo, ehi) = last.frame()
@@ -42,7 +42,7 @@ test "what did not change holds still, and nothing is ever lost on the way" {
     let still: u64 = 0
     for l in c.limbs { if l.still { still += 1 } }
     assert still > 5 && still < c.limbs.len()
-    for i in 0..98u64 {
+    for i in 0..123u64 {
         c.t = i.to_f32() / 60.0
         let d = c.pose()
         assert d.bounds.len() > still
@@ -63,7 +63,7 @@ test "rerolling again, undoing or drawing part way leaves no broken bones" {
                 1 => { let _ = on(mut s, .Undo, ui.Cmds.new<Msg>()); assert s.crack is .None }
                 _ => { let _ = on(mut s, .PenDown(P { x: 0.0, y: 0.0 }), ui.Cmds.new<Msg>()); assert s.crack is .None; let _ = on(mut s, .PenDrop, ui.Cmds.new<Msg>()) }
             }
-            for _ in 0..110u64 { s.frame(FRAME); s.picture(ui.Size { w: 1180.0, h: 870.0 }, 2) }
+            for _ in 0..140u64 { s.frame(FRAME); s.picture(ui.Size { w: 1180.0, h: 870.0 }, 2) }
             assert s.crack is .None && !s.moving()
         }
     }

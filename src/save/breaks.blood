@@ -1,24 +1,24 @@
 /// All the ways of breaking side by side, on the same bodies at the same moment, to choose between.
 namespace sigil
 
-const ROOM: u64 = 540
 pub const WALL: u32 = 1620u32
 /// Every change starts on the same beat, however long it takes.
-const EVERY: f32 = 3.4
+const EVERY: f32 = 3.0
 const CHANGES: u64 = 3
 
-pub struct Wall { bodies: Vec<Design> = [], boards: Vec<Board> = [], cracks: Vec<Crack> = [], at: u64 = 0, total: u64 = 0 }
+pub struct Wall { ways: Vec<Break> = [], cols: u64 = 3, bodies: Vec<Design> = [], boards: Vec<Board> = [], cracks: Vec<Crack> = [], at: u64 = 0, total: u64 = 0 }
 
-pub fn Wall.new() -> Wall {
-    let w = Wall { total: (EVERY * CHANGES.to_f32() * 60.0).to_u64() }
+/// `ways` side by side in `cols` columns.
+pub fn Wall.new(ways: Vec<Break>, cols: u64) -> Wall {
+    let w = Wall { ways: ways.clone(), cols, total: (EVERY * CHANGES.to_f32() * 60.0).to_u64() }
     for (form, seed) in [(Form.Link, 7u64), (Form.Link, 21u64), (Form.Spine, 7u64)] { w.bodies.push(build(Cfg { form, seed, detail: seed, sym: home_sym(form) }, [], [])) }
-    for i in 0..BREAKS.len() * CHANGES {
-        let n = i / BREAKS.len()
+    for i in 0..ways.len() * CHANGES {
+        let n = i / ways.len()
         let c = Crack.new(w.bodies[n], w.bodies[(n + 1) % CHANGES], 11 + n)
-        c.way = BREAKS[i % BREAKS.len()]
+        c.way = ways[i % ways.len()]
         w.cracks.push(move c)
     }
-    for _ in 0..BREAKS.len() { w.boards.push(Board {}) }
+    for _ in 0..ways.len() { w.boards.push(Board {}) }
     move w
 }
 
@@ -28,18 +28,20 @@ pub fn Wall.step(mut w: Wall, fire: Fire) -> Vec<u8> needs { std.tasks.Tasks } {
     let n = std.num.min<u64>((t / EVERY).to_u64(), CHANGES - 1)
     let since = t - n.to_f32() * EVERY - 0.45
     let side = WALL.to_u64()
-    let page = Vec.filled<u8>(side * side * 4, 255u8)
+    let room = side / w.cols
+    let rows = (w.ways.len() + w.cols - 1) / w.cols
+    let page = Vec.filled<u8>(side * room * rows * 4, 255u8)
     let look = Look { line: .Liquid, pal: Skin.Void.palette() }
-    for i in 0..BREAKS.len() {
-        w.boards[i].aim(View { x: 135.0, y: 128.0, k: 104.0, w: 270.0, h: 270.0, z: 2 })
-        let c = n * BREAKS.len() + i
+    for i in 0..w.ways.len() {
+        w.boards[i].aim(View { x: room.to_f32() * 0.25, y: room.to_f32() * 0.25, k: room.to_f32() * 0.205, w: room.to_f32() * 0.5, h: room.to_f32() * 0.5, z: 2 })
+        let c = n * w.ways.len() + i
         w.cracks[c].t = std.f32.max(since, 0.0)
         if since <= 0.0 { w.boards[i].update(w.bodies[n], 0.5, 0, look, false, fire) }
         else if w.cracks[c].done() { w.boards[i].update(w.bodies[(n + 1) % CHANGES], 0.5, 0, look, false, fire) }
         else { let d = w.cracks[c].pose(); w.boards[i].update(d, 0.5 * w.cracks[c].melt(), d.bounds.len(), look, false, fire) }
         let (px, pw, ph) = w.boards[i].page()
         for y in 0..ph {
-            let o = ((i / 3 * ROOM + y) * side + i % 3 * ROOM) * 4
+            let o = ((i / w.cols * room + y) * side + i % w.cols * room) * 4
             let to: [u8] = page.items.slice_mut(o, o + pw * 4)
             let _ = std.slice.copy_from<u8>(mut to, px.view_of()[y * pw * 4..(y + 1) * pw * 4])
         }

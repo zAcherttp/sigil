@@ -140,10 +140,14 @@ pub fn main() -> u8 {
                 std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Could not write ${o.svg}"); 1u8 }
             }
         }
-        if o.at == "breaks" {
+        if o.at == "breaks" || o.at == "versus" {
+            // Every take on a wall, or only the newest beside the one before it.
+            let ways: Vec<Break> = if o.at == "versus" { [.Snap, .Rupture] } else { [.Snap, .Dread, .Crackle, .Wrong, .Outward, .Inward, .Socket, .Whip, .Silence] }
+            let cols: u64 = if ways.len() == 2 { 2 } else { 3 }
+            let tall = WALL / cols.to_u32() * (ways.len() / cols).to_u32()
             let path = std.bytes.of_str(o.svg)
-            if Mac.clip_begin(path.view_of(), WALL, WALL, CLIP_FPS) != 0i32 { std.sys.Stdio.eprintln("Could not write ${o.svg}"); return 1u8 }
-            let w = Wall.new()
+            if Mac.clip_begin(path.view_of(), WALL, tall, CLIP_FPS) != 0i32 { std.sys.Stdio.eprintln("Could not write ${o.svg}"); return 1u8 }
+            let w = Wall.new(ways, cols)
             let fire = Fire {}
             while w.at < w.total { let px = w.step(fire); if Mac.clip_frame(px.view_of()) != 0i32 { return 1u8 } }
             return if Mac.clip_end() == 0i32 { 0u8 } else { 1u8 }
