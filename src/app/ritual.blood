@@ -41,10 +41,18 @@ pub fn word_seed(glyphs: Vec<Glyph>) -> u64 {
     h
 }
 
-/// The settings a new intention is bound with.
+/// The body words are bound into.
+pub fn word_body(seed: u64) -> (Body, u64) {
+    match scramble(seed ^ 12) % 7 {
+        0 => (.Plain, 11), 1 => (.Uneven, 11), 2 => (.Serpent, 11), 3 => (.Crescent, 11), 4 => (.Chimera, 11), 5 => (.Plain, 31), _ => (.Plain, 51)
+    }
+}
+
+/// The settings a new intention is bound with. The words pick the body too.
 pub fn word_cfg(glyphs: Vec<Glyph>) -> Cfg {
     let seed = word_seed(glyphs)
-    Cfg { form: .Blank, seed, detail: seed, growth: 0.62, thorns: 0.62, curl: 0.42, weight: 0.5, chaos: 0.4, sym: 11 }
+    let (body, sym) = word_body(seed)
+    Cfg { form: .Blank, seed, detail: seed, growth: 0.62, thorns: 0.62, curl: 0.42, weight: 0.5, chaos: 0.4, sym, body }
 }
 
 /// One stroke of a hidden letter: which blade it is, and which surviving letter it belongs to.
@@ -84,8 +92,12 @@ pub fn bind(mut g: Gen, glyphs: Vec<Glyph>) -> Vec<Vein> {
     let sum: f32 = 0.0
     for i in 0..n { let s = if i == 0 { 1.45 } else { g.r.range(0.80, 1.25) }; shares.push(s); sum += s }
     let tall: f32 = std.num.clamp<f32>(0.62 + 0.17 * n.to_f32(), 0.8, 1.9)
-    let y = tall * -0.5
-    let spine = g.through([P { x: 0.0, y: y - 0.42 }, P { x: 0.0, y: y * 0.4 }, P { x: 0.0, y: 0.0 - y * 0.4 }, P { x: 0.0, y: 0.56 - y }], 0.020, .Moon, 0.0, 0.4)
+    let turns = g.cfg.sym / 10
+    // On its own the sign is centred. One of several stands on the centre and reaches out from it.
+    let ray = turns > 1 && g.cfg.body is .Plain
+    let y = if ray { -0.12 - tall } else { tall * -0.5 }
+    let head = y
+    let spine = g.through([P { x: 0.0, y: head - 0.42 }, P { x: 0.0, y: head + tall * 0.3 }, P { x: 0.0, y: head + tall * 0.7 }, P { x: 0.0, y: head + tall + (if ray { 0.10 } else { 0.56 }) }], 0.020, .Moon, 0.0, 0.4)
     g.solo(spine)
     let belly: Vec<P> = []
     for i in 0..n {
@@ -95,6 +107,8 @@ pub fn bind(mut g: Gen, glyphs: Vec<Glyph>) -> Vec<Vein> {
         // Wide and narrow by turns, and every arm lifts at the head and falls at the foot, so letters
         // stacked on each other read as ribs and not as rungs.
         let kx = std.f32.min(figure(kind, u) * 0.54, h * 2.6) * (if i % 2 == 0 { 1.12 } else { 0.78 }) * g.r.range(0.92, 1.08)
+        // Rays leave each other room.
+        if ray { kx = std.f32.min(kx, 0.02 + 0.80 * std.f32.abs(y + h) * std.f32.tan(std.f32.PI / turns.to_f32())) }
         let tilt = lerp(-0.52, 0.62, u) * kx + g.r.jit(0.03)
         let mid = y + h
         // Neighbours lock into each other a little.
@@ -141,9 +155,11 @@ pub fn bind(mut g: Gen, glyphs: Vec<Glyph>) -> Vec<Vein> {
     }
     // Great horns at the head and at the foot.
     for v in [-1.0f32, 1.0f32] {
-        let at = tall * 0.5 * v
+        if ray && v > 0.0 { continue }
+        let at = head + tall * (0.5 + 0.5 * v)
+        let near = head + tall * (0.5 + 0.43 * v)
         let size = figure(kind, 0.5 + 0.5 * v)
-        let b = g.sweep(Sweep { from: P { x: 0.0, y: at * 0.86 }, head: v * g.r.range(0.35, 0.95), len: 0.52 + 0.34 * size, k0: v * -0.9, k1: v * g.r.range(2.0, 3.6), pow: 1.1, w: 0.032, t0: 0.5, t1: 0.95 })
+        let b = g.sweep(Sweep { from: P { x: 0.0, y: near }, head: v * g.r.range(0.35, 0.95), len: 0.52 + 0.34 * size, k0: v * -0.9, k1: v * g.r.range(2.0, 3.6), pow: 1.1, w: 0.032, t0: 0.5, t1: 0.95 })
         g.dress(b, 0.12, 0.75, 2 + (g.cfg.growth * 2.5).to_u64(), if v > 0.0 { .Left } else { .Right }, 0.24)
         let _ = g.sweep(Sweep { from: P { x: 0.0, y: at }, head: v * 1.25, len: 0.44, k0: v * 0.4, k1: v * -1.6, w: 0.020, t0: 0.6, t1: 1.0 })
     }

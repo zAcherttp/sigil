@@ -96,6 +96,10 @@ pub struct Work {
 @derive(Copy, Eq)
 pub enum Form { Link, Spine, Mask, Heart, Tendril, Halo, Wing, Blank }
 
+/// What becomes of a form once its half is drawn; see `whole_body`.
+@derive(Copy, Eq)
+pub enum Body { Plain, Uneven, Serpent, Crescent, Chimera }
+
 /// Everything that decides a sigil's shape. `seed` picks the structure, `detail` the ornament.
 @derive(Copy, Eq)
 pub struct Cfg {
@@ -111,6 +115,7 @@ pub struct Cfg {
     chaos: f32 = 0.3
     /// Tens: how many turns about the centre (1 is none). Units: how many mirror axes (0 to 2).
     sym: u64 = 10
+    body: Body = .Plain
 }
 
 pub struct Gen {

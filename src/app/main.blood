@@ -35,6 +35,7 @@ priv fn read_opts(args: Vec<str>) -> Opts {
             }
             "--seed" => { o.cfg.seed = (std.num.parse_u64(x) ?? 7); o.cfg.detail = o.cfg.seed }
             "--mirror" => o.cfg.sym = o.cfg.sym / 10 * 10 + std.num.min<u64>(std.num.parse_u64(x) ?? 0, 2)
+            "--body" => o.cfg.body = match x { "uneven" => .Uneven, "serpent" => .Serpent, "crescent" => .Crescent, "chimera" => .Chimera, _ => .Plain }
             "--turn" => o.cfg.sym = std.num.clamp<u64>(std.num.parse_u64(x) ?? 1, 1, 12) * 10 + o.cfg.sym % 10
             "--draw" => o.draw = (std.num.parse_u64(x) ?? 0) + 1
             "--growth" => o.cfg.growth = unit_of(x)

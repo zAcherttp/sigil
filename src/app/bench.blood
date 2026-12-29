@@ -76,8 +76,10 @@ pub fn bench_drawing(strokes: u64, lines: [Line]) -> str needs { std.tasks.Tasks
 /// Times every frame of the change from one sigil to the next.
 pub fn bench_crack() -> str needs { std.tasks.Tasks } {
     let out = ""
-    for form in [Form.Link, Form.Spine, Form.Halo, Form.Wing] {
-        let s = State.open(Cfg { form, seed: 7, sym: home_sym(form) })
+    // The last is the heaviest there is: five bent arms.
+    for (form, body, sym) in [(Form.Link, Body.Plain, 10u64), (Form.Spine, Body.Plain, 11u64), (Form.Halo, Body.Plain, 60u64), (Form.Wing, Body.Plain, 10u64), (Form.Tendril, Body.Crescent, 50u64)] {
+        let s = State.open(Cfg { form, seed: 7, sym, body })
+        s.chosen = true
         s.grown = 1.0
         s.line = .Liquid
         let vp = ui.Size { w: 1180.0, h: 870.0 }

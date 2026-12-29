@@ -50,6 +50,35 @@ test "every form is one body with one outline, at every setting" (seed: u64) {
     }
 }
 
+test "every body is one piece, whatever it is made of" (seed: u64) {
+    for f in FORMS { for i in 0..7u64 { for turns in [1u64, 3u64] {
+        if f is .Blank || f is .Halo { continue }
+        let cfg = with_body(Cfg { form: f, seed, detail: seed, sym: turns * 10 }, i)
+        assert body_ix(cfg) == i
+        let d = build(cfg, [], [])
+        for p in d.work.pts { assert std.f32.abs(p.x) <= 1.001 && std.f32.abs(p.y) <= 1.001 }
+        assert fuse(d, cfg.flow, 120.0).parts == 1
+    } } }
+}
+
+test "a blank stage stays blank whatever body it had" {
+    for i in 0..7u64 { assert build(with_body(Cfg { form: .Blank }, i), [], []).work.blades.is_empty() }
+}
+
+test "a reroll deals every body, and leaves one picked by hand alone" {
+    let r = Rig.open()
+    let seen = [false; 7]
+    for i in 0..80u64 {
+        let _ = on(mut r.s, .Reroll, ui.Cmds.new<Msg>())
+        seen[body_ix(r.s.cfg)] = true
+    }
+    for x in seen { assert x }
+    let _ = on(mut r.s, .PickBody(4), ui.Cmds.new<Msg>())
+    for i in 0..5u64 { let _ = on(mut r.s, .Reroll, ui.Cmds.new<Msg>()); assert r.s.cfg.body is .Serpent }
+    let _ = on(mut r.s, .PickForm(3), ui.Cmds.new<Msg>())
+    assert r.s.cfg.body is .Plain && !r.s.chosen
+}
+
 priv fn drawn_line(tool: Tool, grower: Grower) -> Mark {
     let m = Mark { tool, grower, size: 1.0, pts: [] }
     for i in 0..20u64 { let u = i.to_f32() / 19.0; m.pts.push(P { x: 0.25 + 0.3 * std.f32.sin(u * 4.0), y: lerp(-0.8, 0.7, u) }) }
@@ -193,7 +222,7 @@ test "every blade's bounds reach its tips" {
 test "every surviving letter is in the sign, in order" {
     for ix in 0..26u64 { let c = capital(ix); assert c.stem || !c.strokes.is_empty() }
     let g = strike("Nothing can hold me")
-    let cfg = word_cfg(g)
+    let cfg = Cfg { body: .Plain, sym: 11, ..word_cfg(g) }
     let d = build(cfg, g, [])
     let veins = veins_of(g, cfg, [])
     let last: f32 = -9.0
@@ -271,7 +300,7 @@ test "a spine grows live under the hand, and undo takes it back" {
 
 test "erase rubs out the mark under the hand, or under its reflection" {
     let r = Rig.open()
-    let _ = on(mut r.s, .PickMirror(1), ui.Cmds.new<Msg>())
+    let _ = on(mut r.s, .PickBody(1), ui.Cmds.new<Msg>())
     r.drag()
     r.send(.Up { x: 660.0, y: 430.0 })
     let _ = on(mut r.s, .PickTool(5), ui.Cmds.new<Msg>())

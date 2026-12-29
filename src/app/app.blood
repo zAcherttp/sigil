@@ -44,7 +44,7 @@ pub enum Msg {
     OwnClear
     PickForm(u64)
     Slide { which: u64, to: f32 }
-    PickMirror(u64)
+    PickBody(u64)
     PickTurn(u64)
     PickTool(u64)
     PickGrower(u64)
@@ -145,6 +145,8 @@ pub struct State {
     grow_w: f32 = 0.0
     /// Which skin and form the tiles were last painted for.
     tiled: u64 = 0
+    /// The body was picked by hand, so a reroll leaves it be.
+    chosen: bool = false
     /// The body breaking its way from the last art to this one.
     crack: Option<Crack> = Option.None
     /// Which of `BREAKS` it breaks by.
@@ -525,6 +527,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.word = []
             s.cfg.form = FORMS[i]
             s.cfg.sym = home_sym(FORMS[i])
+            s.cfg.body = .Plain
+            s.chosen = false
             s.break_into()
         }
         .Slide { which, to } => {
@@ -540,8 +544,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.fresh = true
             s.grown = 1.0
         }
-        .PickMirror(i) => { s.keep_past(); s.cfg.sym = s.cfg.sym / 10 * 10 + i; s.rebuild(); s.grown = 1.0 }
-        .PickTurn(i) => { s.keep_past(); s.cfg.sym = TURNS[i] * 10 + s.cfg.sym % 10; s.rebuild(); s.grown = 1.0 }
+        .PickBody(i) => { s.keep_past(); s.cfg = with_body(s.cfg, i); s.chosen = true; s.break_into() }
+        .PickTurn(i) => { s.keep_past(); s.cfg.sym = TURNS[i] * 10 + s.cfg.sym % 10; s.chosen = true; s.break_into() }
         .PickTool(i) => s.tool = TOOLS[i]
         .PickGrower(i) => {
             s.tool = .Spine
@@ -554,6 +558,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.word = []
             s.marks = []
             s.cfg.form = .Blank
+            s.cfg.body = .Plain
             s.rebuild()
         }
         .PickLine(i) => { s.line = LINES[i]; s.repaint = true }
@@ -562,6 +567,13 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.keep_past()
             s.cfg.seed = scramble(s.cfg.seed) % 1000000
             s.cfg.detail = scramble(s.cfg.detail ^ 9) % 1000000
+            // A new body too, unless one was picked by hand or there are strokes laid out on this one.
+            if !s.chosen && s.marks.is_empty() && (!s.word.is_empty() || !(s.cfg.form is .Blank)) {
+                let r = Rng.new(scramble(s.cfg.seed ^ 3))
+                let (body, sym) = if s.word.is_empty() { deal_body(s.cfg.form, mut r) } else { word_body(s.cfg.seed) }
+                s.cfg.body = body
+                s.cfg.sym = sym
+            }
             s.break_into()
         }
         .Mutate => {
@@ -895,8 +907,7 @@ priv fn design_tab(s: State, mut v: ui.View<Msg>, pal: Palette, theme: ui.tokens
             }
         }
 
-        let axes = std.num.min<u64>(s.cfg.sym % 10, 2)
-        choices(s, mut v, pal, "Mirror", AT_MIRROR, ["Off", "One axis", "Two axes"], axes) { i => Msg.PickMirror(i) }
+        bodies(s, mut v, pal)
         let turn_ix: u64 = 0
         for i in 0..6u64 { if TURNS[i] == s.cfg.sym / 10 { turn_ix = i } }
         choices(s, mut v, pal, "Turn", AT_TURN, ["Off", "3", "4", "5", "6", "8"], turn_ix) { i => Msg.PickTurn(i) }
@@ -1172,23 +1183,47 @@ priv fn choices(s: State, mut v: ui.View<Msg>, pal: Palette, name: str, from: u6
     }
 }
 
+const BODY_NAMES: [str; 7] = ["No mirror", "One axis", "Two axes", "Uneven", "Serpent", "Crescent", "Chimera"]
+
+/// The bodies a form can take, as pictures; the heading names the one in use.
+priv fn bodies(s: State, mut v: ui.View<Msg>, pal: Palette) {
+    let on = body_ix(s.cfg)
+    let st = v.style(ui.Style { color: .Some(pal.soft), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let now = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
+    v.col("Body", ui.Box { gap: 6.0 }) { mut v =>
+        v.row("head", ui.Box { gap: 8.0 }) { mut v => v.text("name", "Body", st); v.text("on", BODY_NAMES[on], now) }
+        v.row("all", ui.Box { gap: (FIELD_W - BODY_W * 7.0) / 6.0 }) { mut v =>
+            // Only a mirror means anything to strokes on a blank stage.
+            let many: u64 = if s.cfg.form is .Blank && s.word.is_empty() { 3 } else { 7 }
+            for i in 0..many { if AT_MIRROR + i < s.samples.len() { frame_of(s, mut v, pal, AT_MIRROR + i, BODY_NAMES[i], i == on, .PickBody(i)) } }
+        }
+    }
+}
+
 priv fn State.pic_w(s: State, i: u64) -> f32 { if i < s.samples.len() { s.samples[i].w } else { 40.0 } }
 
 /// A button that is a picture of what it does, with its name small underneath.
 priv fn pick(s: State, mut v: ui.View<Msg>, pal: Palette, i: u64, name: str, on: bool, move msg: Msg) {
     if i >= s.samples.len() { return }
+    let word = v.style(ui.Style { color: .Some(if on { pal.text } else { pal.soft }), font: ui.Font.aligned(10.5, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, .Center) })
+    v.col(name, ui.Box { w: .Fixed { pt: s.samples[i].w }, gap: 4.0 }) { mut v =>
+        frame_of(s, mut v, pal, i, name, on, move msg)
+        v.text_box("name", name, .Fill, .Hug, word)
+    }
+}
+
+/// The picture alone, to press.
+priv fn frame_of(s: State, mut v: ui.View<Msg>, pal: Palette, i: u64, name: str, on: bool, move msg: Msg) {
     let a = s.samples[i]
     let frame = v.style(ui.Style {
         radius: 4.0, clip_children: true, bg: .Some(pal.panel)
         border_w: if on { 2.0 } else { 1.0 }, border: .Some(if on { pal.hot } else { ui.Color.mix_srgb(pal.panel, pal.ink, 0.14) })
         hover_border: .Some(if on { pal.hot } else { ui.Color.mix_srgb(pal.panel, pal.ink, 0.40) })
     })
-    let word = v.style(ui.Style { color: .Some(if on { pal.text } else { pal.soft }), font: ui.Font.aligned(10.5, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, .Center) })
-    v.col(name, ui.Box { w: .Fixed { pt: a.w }, gap: 4.0 }) { mut v =>
+    v.stack("pic-$name", ui.Box { w: .Fixed { pt: a.w }, h: .Fixed { pt: a.h }, style: frame }) { mut v =>
         v.on_click(move msg)
         v.describe_label(name)
-        v.stack("pic", ui.Box { w: .Fixed { pt: a.w }, h: .Fixed { pt: a.h }, style: frame }) { mut v => s.pics[i].show(mut v) }
-        v.text_box("name", name, .Fill, .Hug, word)
+        s.pics[i].show(mut v)
     }
 }
 

@@ -1,0 +1,188 @@
+/// Body plans: what is done with a form once its half is drawn. The plain mirror is one of several;
+/// the others bend the spine, let the two sides differ, or graft one form onto another.
+namespace sigil
+
+/// A bent axis: where it is and how far it leans at even steps from head to foot.
+struct Bend { at: Vec<P>, lean: Vec<f32> }
+
+const JOINTS: u64 = 160
+/// The axis is followed this far past either end.
+const PAST: f32 = 1.6
+/// Half the width a bent body may have, for a length of 2.
+const SLIM: f32 = 0.50
+
+priv fn bend_of(body: Body, mut r: Rng) -> Bend {
+    let way: f32 = if r.chance(0.5) { 1.0 } else { -1.0 }
+    let most = r.range(0.62, 1.0)
+    let waves = r.range(0.95, 1.55)
+    let phase = r.range(-0.5, 0.5)
+    // From an open bow to nearly a ring.
+    let round = r.range(1.05, 1.95)
+    let out = Bend { at: [], lean: [] }
+    let step = 2.0 * PAST / JOINTS.to_f32()
+    let p = P { x: 0.0, y: 0.0 }
+    for i in 0..JOINTS + 1 {
+        let y = 0.0 - PAST + step * i.to_f32()
+        let a = way * (if body is .Serpent { most * std.f32.sin(std.f32.PI * y * waves + phase) } else { round * y })
+        out.at.push(p)
+        out.lean.push(a)
+        p = P { x: p.x + std.f32.sin(a) * step, y: p.y + std.f32.cos(a) * step }
+    }
+    out
+}
+
+priv fn Bend.turn(b: Bend, i: u64) -> f32 {
+    let lo = if i == 0 { 0 } else { i - 1 }
+    let hi = std.num.min<u64>(i + 1, JOINTS)
+    (b.lean[hi] - b.lean[lo]) * JOINTS.to_f32() / (2.0 * PAST * (hi - lo).to_f32())
+}
+
+/// Where `p` goes when the axis it was drawn along is bent. The inside of a turn is squeezed, so
+/// nothing folds over itself.
+priv fn Bend.place(b: Bend, p: P) -> P {
+    let f = std.num.clamp<f32>((p.y + PAST) / (2.0 * PAST), 0.0, 0.9999) * JOINTS.to_f32()
+    let i = f.to_u64()
+    let k = f - i.to_f32()
+    let c = P.lerp(b.at[i], b.at[i + 1], k)
+    let a = lerp(b.lean[i], b.lean[i + 1], k)
+    // How fast it turns, slid from joint to joint: a jump here would crinkle every line that crosses it.
+    let turn = lerp(b.turn(i), b.turn(i + 1), k)
+    let inward = turn * p.x
+    let x = if inward > 0.0 { p.x / (1.0 + inward) } else { p.x }
+    let (s, q) = std.f32.sin_cos(a)
+    P { x: c.x + q * x, y: c.y - s * x }
+}
+
+/// `w` turned by `a`, scaled by `k` and moved to `to`.
+priv fn Work.set_down(mut w: Work, a: f32, k: f32, to: P) {
+    let (s, c) = std.f32.sin_cos(a)
+    for i in 0..w.pts.len() { let p = w.pts[i]; w.pts[i] = P { x: to.x + (p.x * c - p.y * s) * k, y: to.y + (p.x * s + p.y * c) * k } }
+    for i in 0..w.blades.len() { w.blades[i].w = w.blades[i].w * k }
+}
+
+/// Another form's half, grafted on: a limb becomes an arm, anything else a second head or foot.
+priv fn graft(cfg: Cfg, own: Vec<Thorn>, mut w: Work) {
+    let r = Rng.new(scramble(cfg.seed ^ 77))
+    let all: [Form; 6] = [.Link, .Tendril, .Wing, .Mask, .Heart, .Spine]
+    let pick = r.next() % 6
+    if all[pick] == cfg.form { pick = (pick + 1 + r.next() % 5) % 6 }
+    let form = all[pick]
+    let more = raw_half(Cfg { form, seed: scramble(cfg.seed) % 1000000, growth: cfg.growth * 0.7, body: .Plain, sym: 11, ..cfg }, [], own)
+    match form {
+        .Link | .Tendril => {
+            let a = r.range(0.75, 1.15)
+            let low: f32 = if r.chance(0.5) { 1.0 } else { -1.0 }
+            // Its near end sits on the spine, the rest reaches out and up, or out and down.
+            more.set_down(if low > 0.0 { 0.0 - a } else { std.f32.PI + a }, 0.62, P { x: 0.56 * std.f32.sin(a), y: low * (0.10 + 0.56 * std.f32.cos(a)) })
+        }
+        .Wing => more.set_down(r.range(-0.2, 0.25), 0.82, P { x: 0.0, y: r.range(-0.25, 0.10) })
+        _ => {
+            let low: f32 = if r.chance(0.5) { 1.0 } else { -1.0 }
+            w.set_down(0.0, 0.78, P { x: 0.0, y: low * -0.42 })
+            more.set_down(0.0, 0.58, P { x: 0.0, y: low * 0.62 })
+        }
+    }
+    w.absorb(more)
+}
+
+/// Turns the half in `g` into the whole piece, one body, filling -1..1. Blades keep their order, the
+/// first half first.
+pub fn whole_body(cfg: Cfg, word: Vec<Glyph>, own: Vec<Thorn>, move half: Work) -> Work {
+    let turns = cfg.sym / 10
+    // A blank stage has nothing to bend or graft on to.
+    if cfg.body is .Plain || half.blades.is_empty() { return half.repeated(cfg.sym).joined(cfg.sym).settled(cfg.sym == 10, turns == 1 && cfg.sym % 10 < 2) }
+    let side = 10 + std.num.max<u64>(cfg.sym % 10, 1)
+    let w = match cfg.body {
+        .Uneven => {
+            // The far side is the same form grown from another seed.
+            let far = raw_half(Cfg { seed: scramble(cfg.seed ^ 5) % 1000000, detail: scramble(cfg.detail ^ 5) % 1000000, ..cfg }, word, own)
+            let both = half.repeated(10)
+            let flip = Work { pts: [], blades: [] }
+            for b in far.blades {
+                if b.solo { continue }
+                let at = flip.pts.len()
+                for q in 0..b.n { let p = far.pts[b.at + q]; flip.pts.push(P { x: 0.0 - p.x, y: p.y }) }
+                flip.blades.push(Blade { at, ..b })
+            }
+            both.absorb(flip)
+            both.joined(10)
+        }
+        .Chimera => {
+            graft(cfg, own, mut half)
+            half.repeated(side).joined(side)
+        }
+        // A limb is bent as it is; the rest are closed by their mirror first.
+        _ => { let s = if is_limb(cfg.form) && cfg.sym % 10 == 0 { 10u64 } else { side }; half.repeated(s).joined(s) }
+    }
+    if cfg.body is .Serpent || cfg.body is .Crescent {
+        w = w.settled(false, true)
+        let r = Rng.new(scramble(cfg.seed ^ 31))
+        let bend = bend_of(cfg.body, mut r)
+        // A bent body has to be slim, or its ribs run into each other on the inside.
+        let wide: f32 = 0.1
+        for p in w.pts { wide = std.f32.max(wide, std.f32.abs(p.x)) }
+        let slim = std.f32.min(1.0, SLIM / wide)
+        // The foot goes to the centre, and the axis leaves it straight up; a lone piece is centred later.
+        let foot = bend.place(P { x: 0.0, y: 0.94 })
+        let neck = bend.place(P { x: 0.0, y: 0.84 })
+        let (s, c) = std.f32.sin_cos(std.f32.atan2(foot.x - neck.x, foot.y - neck.y))
+        let upright = turns > 1
+        for i in 0..w.pts.len() {
+            let p = bend.place(P { x: w.pts[i].x * slim, y: w.pts[i].y })
+            let q = P { x: p.x - foot.x, y: p.y - foot.y }
+            w.pts[i] = if upright { P { x: q.x * c - q.y * s, y: q.x * s + q.y * c } } else { p }
+        }
+    } else if turns > 1 {
+        w = w.settled(false, true)
+        for i in 0..w.pts.len() { w.pts[i] = P { x: w.pts[i].x, y: w.pts[i].y - 0.94 } }
+    }
+    if turns > 1 {
+        for i in 0..w.blades.len() { w.blades[i].solo = false }
+        w = w.repeated(turns * 10).joined(turns * 10)
+    }
+    w.settled(true, true)
+}
+
+/// The settings a half is drawn with. A wide form that is going to be bent grows less, or the inside
+/// of the bend clogs.
+pub fn thinned_for(cfg: Cfg) -> Cfg {
+    if !(cfg.form is .Spine || cfg.form is .Mask || cfg.form is .Heart) || !(cfg.body is .Serpent || cfg.body is .Crescent) { return cfg }
+    Cfg { growth: cfg.growth * 0.5, thorns: cfg.thorns * 0.8, weight: cfg.weight * 0.85, ..cfg }
+}
+
+/// Which of the body buttons `cfg` stands for: off, one axis, two axes, then the rest in order.
+pub fn body_ix(cfg: Cfg) -> u64 {
+    match cfg.body { .Plain => std.num.min<u64>(cfg.sym % 10, 2), .Uneven => 3, .Serpent => 4, .Crescent => 5, .Chimera => 6 }
+}
+
+/// `cfg` with body button `i` pressed.
+pub fn with_body(cfg: Cfg, i: u64) -> Cfg {
+    let turns = cfg.sym / 10 * 10
+    match i {
+        0 | 1 | 2 => Cfg { body: .Plain, sym: turns + i, ..cfg }
+        3 => Cfg { body: .Uneven, sym: turns + 1, ..cfg }
+        6 => Cfg { body: .Chimera, sym: turns + 1, ..cfg }
+        _ => Cfg { body: if i == 4 { .Serpent } else { .Crescent }, sym: turns + (if is_limb(cfg.form) { 0 } else { 1 }), ..cfg }
+    }
+}
+
+/// Whether a form is a limb: whole as it is drawn, with no half to close.
+pub fn is_limb(f: Form) -> bool { f is .Link || f is .Tendril || f is .Wing }
+
+/// Deals a body and a symmetry for `form`, each kind about as likely as the next.
+pub fn deal_body(form: Form, mut r: Rng) -> (Body, u64) {
+    let turn: [u64; 3] = [3, 5, 6]
+    let many = turn[r.next() % 3]
+    let hand = r.next()
+    match form {
+        .Halo => (.Plain, (match hand % 4 { 0 => 30u64, 1 => 50, 2 => 60, _ => 80 }) + r.next() % 2)
+        .Wing => match hand % 5 { 0 => (.Plain, 10), 1 => (.Plain, 11), 2 => (.Uneven, 11), 3 => (.Chimera, 11), _ => (.Plain, many * 10) }
+        .Link | .Tendril => match hand % 8 {
+            0 => (.Plain, 10), 1 => (.Plain, 11), 2 => (.Plain, 12), 3 => (.Uneven, 11), 4 => (.Serpent, 10), 5 => (.Crescent, 10), 6 => (.Chimera, 11), _ => (.Crescent, many * 10)
+        }
+        .Mask | .Heart => match hand % 7 { 0 => (.Plain, 11), 1 => (.Plain, 12), 2 | 3 => (.Uneven, 11), 4 | 5 => (.Chimera, 11), _ => (.Plain, 31) }
+        _ => match hand % 8 {
+            0 => (.Plain, 11), 1 => (.Plain, 12), 2 | 3 => (.Uneven, 11), 4 => (.Serpent, 11), 5 => (.Crescent, 11), 6 => (.Chimera, 11), _ => (.Crescent, 31)
+        }
+    }
+}
