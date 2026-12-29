@@ -42,7 +42,7 @@ test "what did not change holds still, and nothing is ever lost on the way" {
     let still: u64 = 0
     for l in c.limbs { if l.still { still += 1 } }
     assert still > 5 && still < c.limbs.len()
-    for i in 0..99u64 {
+    for i in 0..126u64 {
         c.t = i.to_f32() / 60.0
         let d = c.pose()
         assert d.bounds.len() > still
@@ -105,4 +105,23 @@ test "a needle is rigid: it swings in one piece, once past its mark, and locks" 
         }
         assert turns <= 1
     }
+}
+
+test "before it breaks the body is dragged, and fights its way back again and again" {
+    let hit: f32 = 0.86
+    let turns: u64 = 0
+    let was: f32 = 0.0
+    let up = true
+    let slips: Vec<f32> = []
+    for i in 1..48u64 {
+        let now = strain(i.to_f32() / 60.0, hit)
+        assert now > -0.06 && now < 0.28
+        // Never a jump: this is strain, not shaking.
+        assert std.f32.abs(now - was) < 0.060
+        if std.f32.abs(now - was) > 0.0005 && (now > was) != up { if up { slips.push(was) }; up = !up; turns += 1 }
+        was = now
+    }
+    // Three hauls, and it is dragged further each time before it can get hold again.
+    assert slips.len() == 3 && slips[0] < slips[1] && slips[1] < slips[2]
+    assert strain(hit, hit) > 0.26
 }

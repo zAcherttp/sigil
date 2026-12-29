@@ -19,7 +19,7 @@ pub const BREAKS: [Break; 10] = [.Rupture, .Snap, .Dread, .Crackle, .Wrong, .Out
 pub const BREAK_NAMES: [str; 10] = ["Rupture", "Before", "Slow dread", "Knuckles", "Wrong way", "Spine out", "Fingers in", "Out of socket", "Whip", "Silence"]
 
 pub fn Break.lasts(b: Break) -> f32 {
-    match b { .Rupture => 1.65, .Snap => CRACK_TIME, .Dread => 2.60, .Crackle => 1.80, .Wrong => 1.95, .Outward => 1.80, .Inward => 1.80, .Socket => 1.70, .Whip => 1.90, .Silence => 2.30 }
+    match b { .Rupture => 2.10, .Snap => CRACK_TIME, .Dread => 2.60, .Crackle => 1.80, .Wrong => 1.95, .Outward => 1.80, .Inward => 1.80, .Socket => 1.70, .Whip => 1.90, .Silence => 2.30 }
 }
 
 /// A blade as a chain: where its root is, and each segment's heading, length and thickness.
@@ -199,7 +199,27 @@ priv fn snap(s: f32) -> f32 {
 pub fn Limb.gone(l: Limb, q: u64, t: f32) -> f32 { 0.30 * ramp(t, 0.08, 1.45) + 0.42 * snap(t - BEATS[l.one[q]]) + 0.28 * snap(t - BEATS[l.two[q]]) }
 
 /// Rupture's four blows: one alone, two close together, and the last after a held breath.
-const BLOWS: [f32; 4] = [0.42, 0.68, 0.80, 1.14]
+const BLOWS: [f32; 4] = [0.86, 1.12, 1.24, 1.58]
+/// When the body hauls itself back against the pull. Closer together as it tires.
+const HAULS: [f32; 5] = [0.20, 0.45, 0.65, 0.98, 1.38]
+
+/// How hard the whole body is fighting at `t`, 0 to 1: it takes hold fast and is dragged loose slowly.
+pub fn fight(t: f32) -> f32 {
+    let most: f32 = 0.0
+    for h in HAULS { most = std.f32.max(most, ramp(t, h, h + 0.075) * (1.0 - ramp(t, h + 0.095, h + 0.25))) }
+    most
+}
+
+/// How far toward the new shape a limb that breaks at `hit` has been dragged by `t`. The pull only
+/// grows; each haul wins back nearly all of it, then a little less, until there is no more fight.
+pub fn strain(t: f32, hit: f32) -> f32 {
+    let pull = ramp(t, 0.02, hit)
+    let spent = ramp(t, hit - 0.15, hit - 0.03)
+    let hold = lerp(1.14, 0.62, pull) * fight(t) * (1.0 - spent)
+    TAUT * (0.18 * ui.clamp01(t / 0.12) + 0.82 * pull) * (1.0 - hold)
+}
+/// As far as it can be dragged before it bursts.
+const TAUT: f32 = 0.27
 /// How long everything stops dead as a joint bursts, before it flies.
 const STOP: f32 = 0.034
 
@@ -240,13 +260,13 @@ pub fn Limb.come(l: Limb, way: Break, i: u64, t: f32) -> f32 {
     let q = std.num.min<u64>(i / BONE, 3)
     let s = t - l.gives(way, q)
     match way {
-        // Drawn back like a bar in a vice. It holds, bursts, swings once past where it was going, and
-        // locks there. The same for every node: steel this thick does not wave about.
+        // Pulled at and fighting it until it is taut. Then it holds, bursts, swings once past where it
+        // was going, and locks there. The same for every node: steel this thick does not wave about.
         .Rupture => {
             let e = t - l.hit
-            if e < 0.0 { 0.0 - 0.26 * ramp(e, -0.44, -0.03) }
-            else if e < STOP { -0.26 }
-            else { 1.0 - 1.26 * std.f32.exp((STOP - e) * 23.0) * std.f32.cos((e - STOP) * 36.0) }
+            if e < 0.0 { strain(t, l.hit) }
+            else if e < STOP { TAUT }
+            else { 1.0 - (1.0 - TAUT) * 1.25 * std.f32.exp((STOP - e) * 23.0) * std.f32.cos((e - STOP) * 36.0 + 0.6435) }
         }
         .Snap | .Socket => l.gone(q, t)
         // Long strain, and the draw back before each break is one you can see coming.
@@ -314,9 +334,12 @@ pub fn Crack.pose(c: Crack) -> Design {
     }
     let way = c.way
     let lean = jolt * 0.010
+    // Fighting, it draws itself in and its flesh bunches; dragged, it is let out again.
+    let grip = if c.way is .Rupture { 1.0 - 0.030 * fight(t) * (1.0 - ramp(t, 1.45, 1.60)) } else { 1.0 }
     let (sl, cl) = std.f32.sin_cos(lean)
     let n = c.limbs.len()
     let all: Vec<Node> = Vec.filled<Node>(n * (SEGS + 1), Node { x: 0.0, y: 0.0, r: 0.0 })
+    let necks: Vec<Neck> = []
     // Heaviest first, so what a blade hangs from has always been moved before it.
     for i in c.order {
         let l = c.limbs[i]
@@ -328,6 +351,14 @@ pub fn Crack.pose(c: Crack) -> Design {
             let e = all[a.on * (SEGS + 1) + a.node]
             let f = all[b.on * (SEGS + 1) + b.node]
             p = P.lerp(P { x: e.x + a.off.x, y: e.y + a.off.y }, P { x: f.x + b.off.x, y: f.y + b.off.y }, first)
+            // Moving from one hold to the next it would hang in the air, so its flesh stretches to both.
+            if way is .Rupture && !l.still && first > 0.01 && first < 0.99 {
+                let fat = std.f32.max(lerp(l.a.r[0], l.b.r[0], first), 0.0)
+                if fat > 0.003 {
+                    necks.push(Neck { from: P { x: e.x, y: e.y }, to: p, r: fat * (1.0 - first), end: std.f32.min(e.r, fat * 1.4) })
+                    necks.push(Neck { from: P { x: f.x, y: f.y }, to: p, r: fat * first, end: std.f32.min(f.r, fat * 1.4) })
+                }
+            }
         } }
         // Pulled out of its socket, skin stretching after it, until it clunks home.
         let loose = if way is .Socket && !l.still && l.group == 0 { let k = l.gives(way, 0); held(t, k - 0.24, k - 0.03, k, k + 0.07) + 0.6 * held(t, BEATS[l.two[0]] - 0.18, BEATS[l.two[0]] - 0.03, BEATS[l.two[0]], BEATS[l.two[0]] + 0.07) } else { 0.0 }
@@ -364,13 +395,25 @@ pub fn Crack.pose(c: Crack) -> Design {
             p = P { x: p.x + std.f32.cos(h) * len, y: p.y + std.f32.sin(h) * len }
         }
     }
+    for k in necks {
+        if k.r < 0.0015 || P.dist(k.from, k.to) < 0.01 { continue }
+        let at = out.nodes.len()
+        for i in 0..7u64 {
+            let u = i.to_f32() / 6.0
+            let q = P.lerp(k.from, k.to, u)
+            // Drawn thinnest in the middle.
+            let w = lerp(std.f32.min(k.end, k.r * 1.3), k.r, u) * (1.0 - 0.45 * std.f32.sin(u * std.f32.PI))
+            out.nodes.push(Node { x: (q.x * cl - q.y * sl) * grip, y: (q.x * sl + q.y * cl) * grip + jolt * 0.003, r: w })
+        }
+        out.bounds.push(wrap(out.nodes.view_of(), at, k.r, 0))
+    }
     let r = Rng.new(c.seed ^ 77)
     for i in 0..n {
         let l = c.limbs[i]
         let at = out.nodes.len()
         for q in 0..SEGS + 1 {
             let e = all[i * (SEGS + 1) + q]
-            out.nodes.push(Node { x: e.x * cl - e.y * sl, y: e.x * sl + e.y * cl + jolt * 0.003, r: e.r })
+            out.nodes.push(Node { x: (e.x * cl - e.y * sl) * grip, y: (e.x * sl + e.y * cl) * grip + jolt * 0.003, r: e.r * (2.0 - grip) })
         }
         out.bounds.push(wrap(out.nodes.view_of(), at, std.f32.max(lerp(l.a.w, l.b.w, ui.clamp01(l.come(way, 0, t))), 0.001), l.group))
         // The skin splits across a joint as it goes, and closes again behind it.
@@ -379,11 +422,14 @@ pub fn Crack.pose(c: Crack) -> Design {
             let s = t - l.gives(way, q)
             if way is .Rupture {
                 // Flesh bursts at the joint, wide, and the torn lips stand out in burrs until it closes.
+                // Before that the skin has already started to part, as hairlines.
+                let thin = if s < 0.0 { 0.42 * ramp(s, -0.40, -0.02) } else { 0.0 }
                 let wide = if s < 0.0 || s > 0.46 { 0.0 } else { ramp(s, 0.0, 0.022) * (1.0 - ramp(s, 0.13, 0.46)) }
                 let torn = r.chance(0.36)
                 let e = out.nodes[at + q * BONE]
-                if wide <= 0.02 || !torn || e.r < 0.011 { continue }
+                if (wide <= 0.02 && thin <= 0.02) || !torn || e.r < 0.011 { continue }
                 let back = out.nodes[at + q * BONE - 1]
+                if thin > 0.0 { tear(mut out, e, back, thin, l.seed + q.to_f32() * 1.7); continue }
                 burst(mut out, e, back, wide, l.seed + q.to_f32() * 1.7)
                 continue
             }
@@ -396,6 +442,10 @@ pub fn Crack.pose(c: Crack) -> Design {
     }
     move out
 }
+
+/// Flesh stretched between a root and what it hangs from.
+@derive(Copy)
+struct Neck { from: P, to: P, r: f32, end: f32 }
 
 /// Measures the nodes from `at` on as one blade.
 priv fn wrap(nodes: [Node], at: u64, w: f32, group: u64) -> Bound {
