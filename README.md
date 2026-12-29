@@ -50,7 +50,7 @@ Start from a form (Link, Spine, Mask, Heart, Tendril, Halo, Wing) and draw over 
 
 **Your own thorns** (Style tab): draw one from the root up, and every spine and form grows it in place of the built-in ones. They are kept in `~/Library/Application Support/Sigil`.
 
-**Skin tone** (Style tab): the ten tones of the [Monk Skin Tone scale](https://skintone.google), all shown the same size. **Random tone** deals all ten before any repeats, and the app opens on a random one, so none is the default.
+**Skin tone** (Style tab): the ten tones of the [Monk Skin Tone scale](https://skintone.google), all shown the same size. **Random tone** deals all ten before any repeats, and each launch has a random one ready, so none is the default.
 
 ## Take it to the body
 

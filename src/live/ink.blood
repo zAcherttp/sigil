@@ -30,6 +30,14 @@ pub fn skin_palette(i: u64) -> Palette {
     }
 }
 
+/// The controls, the same whatever the art is on: blood red on black.
+pub fn chrome() -> Palette {
+    Palette {
+        bg: rgb(0x0B0405), ink: rgb(0xE3142E), soft: rgb(0xA87A78), hot: rgb(0xFF4A55), text: rgb(0xF4DEDA)
+        panel: rgb(0x120607), light: false, quiet: rgb(0xA87A78)
+    }
+}
+
 pub fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
 
 pub fn Skin.palette(s: Skin) -> Palette {

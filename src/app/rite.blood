@@ -94,8 +94,8 @@ pub fn draw_ritual(s: State, mut v: ui.View<Msg>, vp: ui.Size) {
         if r.phase is .Charged {
             v.col("choose", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Center, pad: ui.Insets.all(26.0) }) { mut v =>
                 v.row("two", ui.Box { w: .Fixed { pt: 300.0 }, gap: 10.0 }) { mut v =>
-                    act(mut v, pal, "keep", "Keep it", false, .Keep)
-                    act(mut v, pal, "burn", "Burn it", false, .Burn)
+                    act(mut v, chrome(), "keep", "Keep it", false, .Keep)
+                    act(mut v, chrome(), "burn", "Burn it", false, .Burn)
                 }
             }
         }
@@ -124,7 +124,7 @@ priv fn ask(r: Ritual, mut v: ui.View<Msg>, vp: ui.Size, pal: Palette) {
         v.text_box("p", "Vowels and repeated letters are struck out. The rest become the line.", .Fill, .Hug, sub)
         v.spacer("s3", .Fill, .Fixed { pt: 16.0 })
         v.row("go", ui.Box { w: .Fill, justify: .Center }) { mut v =>
-            v.row("in", ui.Box { w: .Fixed { pt: 160.0 } }) { mut v => act(mut v, pal, "begin", "Bind", true, .Begin) }
+            v.row("in", ui.Box { w: .Fixed { pt: 160.0 } }) { mut v => act(mut v, chrome(), "begin", "Bind", true, .Begin) }
         }
     }
 }

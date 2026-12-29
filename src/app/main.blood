@@ -21,7 +21,7 @@ priv fn hurry() needs { Pace, std.tasks.Tasks } {
 }
 
 /// What the command line asked for.
-struct Opts { cfg: Cfg, line: Line = .Liquid, skin: Skin = .Skin, word: str = "", at: str = "", draw: u64 = 0, after: f32 = 0.0, trace: bool = false, svg: str = "", tab: Tab = .Design, tall: f32 = 150.0, mend: bool = false, size: f32 = 1.0, photo: str = "", along: bool = false, tone: u64 = 4, toned: bool = false, flip: bool = false, thorns: bool = false }
+struct Opts { cfg: Cfg, line: Line = .Liquid, skin: Skin = .Void, word: str = "", at: str = "", draw: u64 = 0, after: f32 = 0.0, trace: bool = false, svg: str = "", tab: Tab = .Design, tall: f32 = 150.0, mend: bool = false, size: f32 = 1.0, photo: str = "", along: bool = false, tone: u64 = 4, toned: bool = false, flip: bool = false, thorns: bool = false }
 
 priv fn unit_of(text: str) -> f32 { ui.clamp01((std.num.parse_f64(text) ?? 0.5).to_f32()) }
 
@@ -44,7 +44,7 @@ priv fn read_opts(args: Vec<str>) -> Opts {
             "--flow" => o.cfg.flow = unit_of(x)
             "--chaos" => o.cfg.chaos = unit_of(x)
             "--line" => o.line = match x { "outline" => .Outline, "liquid" => .Liquid, _ => .Solid }
-            "--skin" => o.skin = match x { "paper" => .Paper, "void" => .Void, "stencil" => .Stencil, "blood" => .Blood, _ => .Skin }
+            "--skin" => o.skin = match x { "paper" => .Paper, "skin" => .Skin, "stencil" => .Stencil, "blood" => .Blood, _ => .Void }
             "--word" => o.word = x.clone()
             "--trace" => o.trace = x == "on"
             "--tab" => o.tab = match x { "style" => .Style, "tattoo" => .Tattoo, _ => .Design }
@@ -52,7 +52,7 @@ priv fn read_opts(args: Vec<str>) -> Opts {
             "--size" => o.size = (std.num.parse_f64(x) ?? 100.0).to_f32() * 0.01
             "--photo" => o.photo = x.clone()
             "--along" => o.along = x == "on"
-            "--tone" => { o.toned = true; o.tone = std.num.clamp<u64>(std.num.parse_u64(x) ?? 5, 1, TONES) - 1 }
+            "--tone" => { o.toned = true; o.skin = .Skin; o.tone = std.num.clamp<u64>(std.num.parse_u64(x) ?? 5, 1, TONES) - 1 }
             "--flip" => o.flip = x == "on"
             "--own" => o.thorns = x == "on"
             "--mend" => o.mend = x == "on"
@@ -159,19 +159,19 @@ pub fn main() -> u8 {
                 std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Could not write ${o.svg}"); 1u8 }
             }
         }
-        let sh = ui.Window.open(1180.0, 850.0, "Sigil", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+        let sh = ui.Window.open(1180.0, 870.0, "Sigil", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
         if !sh.is_open() { return 2u8 }
         defer sh.close()
         // A blackletter face for the title and the wheel, where the Mac has one.
         if !sh.font(ui.FACE_USER, "Luminari", 0u8) { let _ = sh.font(ui.FACE_USER, "Baskerville", 0u8) }
-        let scene = ui.Scene.new<Msg>(1180.0, 850.0)
+        let scene = ui.Scene.new<Msg>(1180.0, 870.0)
         let s = opened(o)
         // Offscreen renders show the tool as it ships.
         if o.at.is_empty() {
             load_thorns(mut s)
-            // No tone is the default one: each launch opens on any of the ten.
+            // No skin tone is the default one: each launch has any of the ten ready.
             s.dice = Rng.new(std.perf.now_ns())
-            if o.skin is .Skin && !o.toned { s.deal(); s.repaint = true }
+            if !o.toned { s.deal(); s.repaint = true }
         }
         if !o.photo.is_empty() { if (move read_photo(o.photo)) is .Some(p) {
             s.set_photo(move p, ui.Size { w: 1180.0 - PANEL_W, h: 850.0 - BAR_H })

@@ -3,7 +3,7 @@ namespace sigil
 
 const PANEL_W: f32 = 296.0
 const FIELD_W: f32 = 256.0
-const TITLE_H: f32 = 108.0
+const TITLE_H: f32 = 140.0
 const FRAME: f32 = 0.0166667
 const FORMS: [Form; 8] = [.Link, .Spine, .Mask, .Heart, .Tendril, .Halo, .Wing, .Blank]
 const FORM_NAMES: [str; 8] = ["Link", "Spine", "Mask", "Heart", "Tendril", "Halo", "Wing", "Blank"]
@@ -114,7 +114,7 @@ pub enum Ask { Nothing, Svg, Picture, Stencil, Clip, Photo, Thorns }
 pub struct State {
     cfg: Cfg
     line: Line = .Liquid
-    skin: Skin = .Skin
+    skin: Skin = .Void
     /// Which of the ten skin tones, and the ones the random button has not dealt yet.
     tone: u64 = 4
     deck: Vec<u64> = []
@@ -343,7 +343,7 @@ pub fn State.picture(mut s: State, vp: ui.Size, z: u64) needs { std.tasks.Tasks 
 
 /// Paints the form tiles when the skin or the chosen form changed.
 priv fn State.picture_tiles(mut s: State, z: u64) needs { std.tasks.Tasks } {
-    let pal = s.palette()
+    let pal = chrome()
     let on = if s.word.is_empty() { form_ix(s.cfg.form) } else { 99 }
     let key = 1 + on + 100 * (z + 10 * (pal.bg.r * 1000.0).to_u64()) + 100000000 * (pal.ink.b * 1000.0).to_u64()
     if key == s.tiled { return }
@@ -362,7 +362,7 @@ priv fn grow_width(w: f32) -> f32 {
 
 /// Paints the pictures on the buttons that changed: the spines with the sliders, all with the skin.
 priv fn State.picture_samples(mut s: State, vp: ui.Size, z: u64) needs { std.tasks.Tasks } {
-    let pal = s.palette()
+    let pal = chrome()
     let wide = grow_width(vp.w)
     let same = if s.grown_for is .Some(c) { c == s.cfg } else { false }
     if s.samples.is_empty() { for i in 0..SAMPLES { s.samples.push(make_sample(i, s.cfg, wide, s.own)); s.pics.push(Board {}) } }
@@ -373,14 +373,14 @@ priv fn State.picture_samples(mut s: State, vp: ui.Size, z: u64) needs { std.tas
     s.grow_w = wide
     let key = 1 + z + 10 * (pal.bg.r * 1000.0).to_u64() + 100000 * (pal.ink.b * 1000.0).to_u64()
     if key != s.sampled {
-        s.title.aim(View { x: FIELD_W * 0.5, y: 50.0, k: 74.0, w: FIELD_W, h: TITLE_H, z })
+        s.title.aim(View { x: FIELD_W * 0.5, y: 70.0, k: 60.0, w: FIELD_W, h: TITLE_H, z })
         s.title.update(s.name, 0.35, s.name.bounds.len(), Look { line: .Solid, pal: Palette { bg: pal.panel, sheen: 0.0, ..pal } }, true, s.rite.fire)
         for i in 0..SAMPLES { s.samples[i].stale = true } }
     s.sampled = key
     for i in 0..SAMPLES {
         if !s.samples[i].stale { continue }
         let line = s.samples[i].line
-        let own = if i > AT_SKIN && i < AT_MIRROR { SKINS[i - AT_SKIN].palette() } else if i == AT_SKIN { skin_palette(s.tone) } else { Palette { bg: pal.panel, sheen: 0.0, ..pal } }
+        let own = if i > AT_SKIN && i < AT_MIRROR { SKINS[i - AT_SKIN].palette() } else if i == AT_SKIN { skin_palette(s.tone) } else if i >= AT_LINE && i < AT_SKIN { Palette { bg: pal.panel, ..Skin.Void.palette() } } else { Palette { bg: pal.panel, ..pal } }
         let flow: f32 = if i >= AT_GROW && i < AT_LINE { s.cfg.flow } else { 0.4 }
         let (w, h, k) = (s.samples[i].w, s.samples[i].h, s.samples[i].k)
         s.pics[i].aim(View { x: w * 0.5, y: h * 0.5, k, w, h, z })
@@ -655,7 +655,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         return
     }
     let pal = s.palette()
-    let theme: ui.tokens.Theme = if pal.light { .Light } else { .Dark }
+    let theme: ui.tokens.Theme = .Dark
     let stage = ui.Size { w: std.f32.max(vp.w - PANEL_W, 200.0), h: vp.h }
     let pose = stage_pose(stage.w, stage.h - BAR_H)
     for i in 0..6u64 { v.key(.Char { ch: '1' + i.to_u32() }, ui.Mods {}, .PickTool(i)) }
@@ -692,9 +692,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 }
             }
         }
-        bar(s, mut v, pal)
+        bar(s, mut v, chrome())
         }
-        panel(s, mut v, pal, theme)
+        panel(s, mut v, chrome(), theme)
     }
 }
 
@@ -1084,7 +1084,7 @@ priv fn act(mut v: ui.View<Msg>, pal: Palette, key: str, label: str, loud: bool,
     let st = v.style(ui.Style {
         bg: .Some(if loud { pal.ink } else { ui.Color.mix_srgb(pal.panel, pal.ink, 0.07) })
         hover_bg: .Some(if loud { pal.hot } else { ui.Color.mix_srgb(pal.panel, pal.ink, 0.15) })
-        color: .Some(if loud { pal.panel } else { pal.text })
+        color: .Some(if loud { rgb(0xFFF3F0) } else { pal.text })
         radius: 3.0
         font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
         pad: ui.Insets.xy(10.0, 8.0)
@@ -1110,7 +1110,7 @@ priv fn tile(s: State, mut v: ui.View<Msg>, pal: Palette, i: u64) {
         v.on_click(.PickForm(i))
         v.describe_label(FORM_NAMES[i])
         s.tiles[i].show(mut v)
-        let name = v.style(ui.Style { color: .Some(if on { pal.panel } else { pal.text }), font: ui.Font.aligned(11.0, ui.FACE_MEDIUM, .Center) })
+        let name = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.aligned(11.0, ui.FACE_MEDIUM, .Center) })
         v.col("label", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 5.0 } }) { mut v =>
             v.text_box("name", FORM_NAMES[i], .Fill, .Hug, name)
         }
