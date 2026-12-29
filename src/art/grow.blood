@@ -6,7 +6,7 @@ pub enum Tool { Spine, Blade, Eye, Cut, Pull, Erase }
 
 /// What grows out of a drawn spine.
 @derive(Copy, Eq)
-pub enum Grower { Links, Horns, Flames, Ribs, Wire }
+pub enum Grower { Links, Horns, Flames, Ribs, Wire, Atoms }
 
 /// One thing the hand did; `size` 1 is the ordinary size. Marks replay in order, so a pull moves only what came before it.
 pub struct Mark { tool: Tool, grower: Grower, size: f32, pts: Vec<P> }
@@ -412,6 +412,7 @@ priv fn sprout(cfg: Cfg, m: Mark, ix: u64, own: Vec<Thorn>) -> Work {
         .Horns | .Flames => (0.034 * thick, 0.0)
         .Ribs => (0.026 * thick, 0.0)
         .Wire => (0.014 * thick, 0.5)
+        .Atoms => (0.022 * thick, 0.0)
     } }
     way.lay(mut g, body * (0.30 + 0.75 * cfg.weight), if m.tool is .Blade { 0.45 } else { 0.30 }, least, ix + 1)
     if m.tool is .Blade || len < 0.12 { return move g.w }
@@ -420,7 +421,7 @@ priv fn sprout(cfg: Cfg, m: Mark, ix: u64, own: Vec<Thorn>) -> Work {
         g.r = Rng.new(seed ^ scramble(i * 2 + 1))
         g.d = Rng.new(seed ^ scramble(i * 2 + 2))
         let zig: f32 = if i % 2 == 0 { 1.0 } else { -1.0 }
-        let step = match m.grower { .Links => 0.110, .Horns => 0.105, .Flames => 0.062, .Ribs => 0.125, .Wire => 0.085 } * k * g.r.range(0.78, 1.25) * lerp(1.35, 0.8, cfg.growth)
+        let step = match m.grower { .Links => 0.110, .Horns => 0.105, .Flames => 0.062, .Ribs => 0.125, .Wire => 0.085, .Atoms => 0.115 } * k * g.r.range(0.78, 1.25) * lerp(1.35, 0.8, cfg.growth)
         s += step
         if s > len - 0.03 { break }
         // Smaller toward both ends, so the piece tapers like a limb, and what grows at the tip swells
@@ -470,6 +471,13 @@ priv fn sprout(cfg: Cfg, m: Mark, ix: u64, own: Vec<Thorn>) -> Work {
                 }
                 if g.r.chance(0.3 + 0.5 * cfg.growth) { g.cell(p, 0.040 * k * full, 0.052 * k * full, h, 0.014 * k, t) }
             }
+            .Atoms => {
+                // The hand's own shape and nothing else: big and small by turns, one side then the
+                // other. Thorns sets how big, Growth how close, Chaos how far it strays.
+                let size = 0.44 * k * full * (0.55 + 0.9 * cfg.thorns) * (if i % 4 < 2 { 1.0 } else { 0.58 }) * (1.0 + cfg.chaos * g.r.jit(0.45))
+                let w = 0.044 * k * full * (if i % 4 < 2 { 1.0 } else { 0.72 })
+                if g.mine(p, h, zig, size, w, .Horn, t) is .None { let _ = g.thorn(p, h, zig, size, w, t) }
+            }
             .Wire => {
                 for q in 0..2u64 {
                     let z: f32 = if q == 0 { zig } else { 0.0 - zig }
@@ -480,7 +488,7 @@ priv fn sprout(cfg: Cfg, m: Mark, ix: u64, own: Vec<Thorn>) -> Work {
         }
     }
     // Both ends run out into needles.
-    if len > 0.25 {
+    if len > 0.25 && !(m.grower is .Atoms) {
         for e in 0..2u64 {
             g.r = Rng.new(seed ^ (900 + e))
             let (p, h) = way.at(if e == 0 { 0.05 } else { len - 0.05 })

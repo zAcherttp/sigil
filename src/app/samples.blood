@@ -8,11 +8,11 @@ pub struct Sample { art: Design, line: Line = .Solid, w: f32, h: f32, k: f32, st
 /// Where each kind of sample starts in `State.samples`.
 pub const AT_TOOL: u64 = 0
 pub const AT_GROW: u64 = 6
-pub const AT_LINE: u64 = 11
-pub const AT_SKIN: u64 = 14
-pub const AT_MIRROR: u64 = 19
-pub const AT_TURN: u64 = 22
-pub const SAMPLES: u64 = 28
+pub const AT_LINE: u64 = 12
+pub const AT_SKIN: u64 = 15
+pub const AT_MIRROR: u64 = 20
+pub const AT_TURN: u64 = 23
+pub const SAMPLES: u64 = 29
 
 pub const TOOL_W: f32 = 46.0
 pub const PIC_H: f32 = 50.0

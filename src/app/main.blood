@@ -80,7 +80,7 @@ priv fn opened(o: Opts) -> State {
     }
     // `--draw N` puts one drawn spine of grower N on a blank stage, to look at it.
     if o.draw > 0 {
-        s.grower = GROWERS[(o.draw - 1) % 5]
+        s.grower = GROWERS[(o.draw - 1) % 6]
         s.cfg.form = .Blank
         s.cfg.sym = o.cfg.sym
         s.rebuild()
@@ -139,6 +139,14 @@ pub fn main() -> u8 {
             return try { std.sys.write_text(o.svg, to_pdf(build(o.cfg, [], []), o.cfg.flow, how))?; 0u8 } catch {
                 std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Could not write ${o.svg}"); 1u8 }
             }
+        }
+        if o.at == "demo" {
+            let path = std.bytes.of_str(o.svg)
+            if Mac.clip_begin(path.view_of(), CLIP_W, CLIP_H, CLIP_FPS) != 0i32 { std.sys.Stdio.eprintln("Could not write ${o.svg}"); return 1u8 }
+            let d = Demo.new()
+            let fire = Fire {}
+            while d.at < d.total { let px = d.step(fire); if Mac.clip_frame(px.view_of()) != 0i32 { return 1u8 } }
+            return if Mac.clip_end() == 0i32 { 0u8 } else { 1u8 }
         }
         if o.at == "check" {
             // Prints what the tattoo check finds before and after a fix.

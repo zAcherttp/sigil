@@ -1,7 +1,7 @@
-/// How one sigil becomes another: not by flowing, but like a body whose bones are being reset. Every
-/// blade is a finger of four bones. It strains, then its joints snap toward the new shape one after
-/// another, a few at a time and never quite in order, while the skin tears at the knuckles and thin
-/// sinews hold on to whatever has come loose.
+/// How one sigil becomes another. It is the same metal all the way through: nothing is added and
+/// nothing taken off. Every blade of the old one becomes a blade of the new, splitting or merging
+/// where the counts differ, and stays hinged to the flesh it grew from. The bones inside are never
+/// seen, only what they do: the body creeps like something liquid, then a joint gives and it cracks.
 namespace sigil
 
 /// Segments in a blade, and in each of its four bones.
@@ -15,10 +15,14 @@ pub const CRACK_TIME: f32 = 1.62
 @derive(Copy)
 pub struct Chain { root: P, head: [f32; 16], len: [f32; 16], r: [f32; 17], w: f32 }
 
-/// A blade on its way from one chain to another. `one` and `two` are the beats each bone snaps on.
-pub struct Limb { a: Chain, b: Chain, one: [u64; 4], two: [u64; 4], seed: f32, group: u64, still: bool }
+/// Which blade another hangs from, where along it, and how far off its root sits.
+@derive(Copy)
+struct Hinge { on: u64, node: u64, off: P }
 
-pub struct Crack { limbs: Vec<Limb> = [], t: f32 = 0.0, seed: u64 = 1 }
+/// A blade on its way from one chain to another. `one` and `two` are the beats each bone snaps on.
+pub struct Limb { a: Chain, b: Chain, one: [u64; 4], two: [u64; 4], seed: f32, group: u64, still: bool, ha: Option<Hinge> = Option.None, hb: Option<Hinge> = Option.None }
+
+pub struct Crack { limbs: Vec<Limb> = [], order: Vec<u64> = [], t: f32 = 0.0, seed: u64 = 1 }
 
 /// Blade `b` as a chain of equal steps.
 priv fn chain_of(nodes: [Node], b: Bound) -> Chain {
@@ -49,13 +53,22 @@ priv fn chain_of(nodes: [Node], b: Bound) -> Chain {
 /// `h`, turned whole circles until it is as close to `to` as it can be.
 priv fn near_turn(h: f32, to: f32) -> f32 { h - std.f32.round((h - to) / std.f32.TAU) * std.f32.TAU }
 
-/// `c` drawn back into its root, curled like a closed fist.
-priv fn Chain.fist(c: Chain, side: f32) -> Chain {
+/// `c` run down to a thread inside its twin, where it cannot be seen.
+priv fn Chain.hidden(c: Chain) -> Chain {
     let out = c
-    for i in 0..SEGS { out.len[i] = 0.0; out.head[i] = c.head[i] + side * (0.6 + 0.22 * i.to_f32()) }
-    for i in 0..SEGS + 1 { out.r[i] = 0.0 }
+    for i in 0..SEGS + 1 { out.r[i] = c.r[i] * 0.2 }
+    out.w = c.w * 0.2
     out
 }
+
+priv fn Chain.nodes(c: Chain) -> [P; 17] {
+    let out: [P; 17] = [c.root; 17]
+    for i in 0..SEGS { out[i + 1] = P { x: out[i].x + std.f32.cos(c.head[i]) * c.len[i], y: out[i].y + std.f32.sin(c.head[i]) * c.len[i] } }
+    out
+}
+
+/// How unlike two blades are: where they lie, how long and how heavy they are.
+priv fn unlike(a: Chain, am: P, b: Chain, bm: P) -> f32 { P.dist(am, bm) + 0.5 * std.f32.abs(a.len[0] - b.len[0]) * SEGS.to_f32() + 4.0 * std.f32.abs(a.w - b.w) }
 
 priv fn Chain.mid(c: Chain) -> P {
     let p = c.root
@@ -63,8 +76,8 @@ priv fn Chain.mid(c: Chain) -> P {
     p
 }
 
-/// Sets every blade of `from` on its way to the nearest like it in `to`. What has no match is drawn
-/// back in, and what is new is forced out from under the skin.
+/// Sets every blade of `from` on its way to the one most like it in `to`. Where there are too few, one
+/// blade splits into several; where there are too many, several run together into one.
 pub fn Crack.new(from: Design, to: Design, seed: u64) -> Crack {
     let out = Crack { seed }
     let r = Rng.new(seed)
@@ -78,24 +91,70 @@ pub fn Crack.new(from: Design, to: Design, seed: u64) -> Crack {
     for i in 0..to.bounds.len() {
         for q in 0..old.len() { if !used[q] && hashes[q] == to.bounds[i].hash { used[q] = true; kept[i] = q + 1; break } }
     }
+    let new: Vec<Chain> = []
+    let new_mids: Vec<P> = []
     for i in 0..to.bounds.len() {
         let b = to.bounds[i]
         if b.n < 2 { continue }
         let c = chain_of(to.nodes.view_of(), b)
-        if kept[i] > 0 { out.limbs.push(set_bones(c, c, mut r, b.group, true)); continue }
         let m = c.mid()
-        let best: f32 = 0.55
+        new.push(c)
+        new_mids.push(m)
+        if kept[i] > 0 { out.limbs.push(set_bones(c, c, mut r, b.group, true)); continue }
+        let best: f32 = 1000.0
         let pick = old.len()
-        for q in 0..old.len() {
-            if used[q] { continue }
-            let far = P.dist(mids[q], m) + 0.6 * std.f32.abs(old[q].len[0] - c.len[0]) * SEGS.to_f32() + 4.0 * std.f32.abs(old[q].w - c.w)
-            if far < best { best = far; pick = q }
-        }
-        if pick < old.len() { used[pick] = true; out.limbs.push(set_bones(old[pick], c, mut r, b.group, false)) }
-        else { out.limbs.push(set_bones(c.fist(if r.chance(0.5) { 1.0 } else { -1.0 }), c, mut r, b.group, false)) }
+        for q in 0..old.len() { if !used[q] { let e = unlike(old[q], mids[q], c, m); if e < best { best = e; pick = q } } }
+        if pick < old.len() && best < 0.9 { used[pick] = true; out.limbs.push(set_bones(old[pick], c, mut r, b.group, false)); continue }
+        // None left: it peels off the nearest one there is.
+        best = 1000.0
+        pick = old.len()
+        for q in 0..old.len() { let e = unlike(old[q], mids[q], c, m); if e < best { best = e; pick = q } }
+        let a = if pick < old.len() { old[pick].hidden() } else { c.hidden() }
+        out.limbs.push(set_bones(a, c, mut r, b.group, false))
     }
-    for q in 0..old.len() { if !used[q] { out.limbs.push(set_bones(old[q], old[q].fist(if r.chance(0.5) { 1.0 } else { -1.0 }), mut r, 0, false)) } }
+    for q in 0..old.len() {
+        if used[q] { continue }
+        let best: f32 = 1000.0
+        let pick = new.len()
+        for i in 0..new.len() { let e = unlike(new[i], new_mids[i], old[q], mids[q]); if e < best { best = e; pick = i } }
+        out.limbs.push(set_bones(old[q], if pick < new.len() { new[pick].hidden() } else { old[q].hidden() }, mut r, 0, false))
+    }
+    out.hang()
     move out
+}
+
+/// Hinges every blade to the nearest heavier one, in the old body and in the new.
+priv fn Crack.hang(mut c: Crack) {
+    let n = c.limbs.len()
+    let weights: Vec<(f32, u64)> = []
+    for i in 0..n { weights.push((0.0 - c.limbs[i].a.w - c.limbs[i].b.w, i)) }
+    for i in 1..n {
+        let j = i
+        while j > 0 && weights[j].0 < weights[j - 1].0 { let x = weights[j]; weights[j] = weights[j - 1]; weights[j - 1] = x; j -= 1 }
+    }
+    let was: Vec<[P; 17]> = []
+    let will: Vec<[P; 17]> = []
+    for l in c.limbs { was.push(l.a.nodes()); will.push(l.b.nodes()) }
+    for k in 0..n {
+        let i = weights[k].1
+        c.order.push(i)
+        if k == 0 || c.limbs[i].still || c.limbs[i].group != 0 { continue }
+        let ha = Hinge { on: 0, node: 0, off: P { x: 0.0, y: 0.0 } }
+        let hb = ha
+        let da: f32 = 1000.0
+        let db: f32 = 1000.0
+        for q in 0..k {
+            let o = weights[q].1
+            for e in 0..SEGS + 1 {
+                let x = P.dist(was[o][e], was[i][0]) - c.limbs[o].a.r[e]
+                if x < da { da = x; ha = Hinge { on: o, node: e, off: P { x: was[i][0].x - was[o][e].x, y: was[i][0].y - was[o][e].y } } }
+                let y = P.dist(will[o][e], will[i][0]) - c.limbs[o].b.r[e]
+                if y < db { db = y; hb = Hinge { on: o, node: e, off: P { x: will[i][0].x - will[o][e].x, y: will[i][0].y - will[o][e].y } } }
+            }
+        }
+        c.limbs[i].ha = .Some(ha)
+        c.limbs[i].hb = .Some(hb)
+    }
 }
 
 priv fn set_bones(a: Chain, b: Chain, mut r: Rng, group: u64, still: bool) -> Limb {
@@ -104,90 +163,90 @@ priv fn set_bones(a: Chain, b: Chain, mut r: Rng, group: u64, still: bool) -> Li
     let turn = near_turn(b.head[0], a.head[0]) - b.head[0]
     for i in 0..SEGS { e.head[i] = b.head[i] + turn }
     let out = Limb { a, b: e, one: [0; 4], two: [0; 4], seed: r.range(0.0, 100.0), group, still }
-    // The spine goes first and the limbs after it; now and then a joint goes out of turn.
+    // The break runs through the body from its middle, so neighbours go together and hold together.
     let m = b.mid()
-    let late = ui.clamp01(std.f32.sqrt(m.x * m.x + m.y * m.y) * 0.8) * 2.4 + r.range(0.0, 1.8)
+    let late = ui.clamp01(std.f32.sqrt(m.x * m.x + m.y * m.y) * 0.8) * 2.6 + 1.2 + 1.2 * std.f32.sin(m.x * 2.3 + m.y * 3.1)
     for q in 0..4u64 {
-        let k = late + q.to_f32() * 0.7 + (if r.chance(0.2) { r.range(-2.0, 2.0) } else { 0.0 })
+        let k = late + q.to_f32() * 0.7 + r.range(0.0, 0.6)
         out.one[q] = std.num.clamp<f32>(k, 0.0, 5.0).to_u64()
         out.two[q] = std.num.min<u64>(out.one[q] + 2 + r.next() % 3, 8)
     }
     out
 }
 
-/// One snap `s` seconds after its beat: the joint gives all at once, goes too far, and rattles.
+/// One snap `s` seconds after its beat: a slight draw back, then the joint gives all at once, goes a
+/// little too far, and settles.
 priv fn snap(s: f32) -> f32 {
-    if s <= 0.0 { return -0.07 * ramp(s, -0.11, 0.0) }
-    1.0 - std.f32.exp(0.0 - s * 26.0) * std.f32.cos(s * 74.0) * (1.0 - 0.07 * std.f32.exp(0.0 - s * 60.0))
+    if s <= 0.0 { return -0.06 * ramp(s, -0.16, 0.0) }
+    1.0 - 1.06 * std.f32.exp(0.0 - s * 25.0) * std.f32.cos(s * 38.0)
 }
 
-pub fn Limb.gone(l: Limb, q: u64, t: f32) -> f32 { 0.62 * snap(t - BEATS[l.one[q]]) + 0.38 * snap(t - BEATS[l.two[q]]) }
+/// How far bone `q` has come: it creeps the whole time, and most of the way it goes in two cracks.
+pub fn Limb.gone(l: Limb, q: u64, t: f32) -> f32 { 0.30 * ramp(t, 0.08, 1.45) + 0.42 * snap(t - BEATS[l.one[q]]) + 0.28 * snap(t - BEATS[l.two[q]]) }
 
 pub fn Crack.done(c: Crack) -> bool { c.t >= CRACK_TIME }
 
-/// How tight the skin is drawn over the bones: 1 at rest.
-pub fn Crack.slack(c: Crack) -> f32 { 1.0 - 0.72 * ramp(c.t, 0.05, 0.28) * (1.0 - ramp(c.t, 1.15, CRACK_TIME)) }
+/// How freely the metal runs together, times what it does at rest: loosest half way.
+pub fn Crack.melt(c: Crack) -> f32 { 1.0 + 0.55 * ramp(c.t, 0.05, 0.40) * (1.0 - ramp(c.t, 1.05, CRACK_TIME)) }
 
 /// The body as it stands now, ready to paint.
 pub fn Crack.pose(c: Crack) -> Design {
     let out = Design {}
     let t = c.t
-    // Shivering builds up to every beat and dies as it breaks.
-    let dread: f32 = 0.0
+    // The body recoils as a whole only on the three breaks that lead each run of them.
     let jolt: f32 = 0.0
-    for i in 0..9u64 {
-        let s = t - BEATS[i]
-        dread = std.f32.max(dread, if s < 0.0 { ramp(s, -0.20, 0.0) } else { 0.0 })
-        if s >= 0.0 { jolt += std.f32.exp(0.0 - s * 24.0) * std.f32.sin(s * 95.0) * (if i % 2 == 0 { 1.0 } else { -1.0 }) }
+    for i in [0u64, 3u64, 6u64] {
+        let q = t - BEATS[i]
+        if q >= 0.0 { jolt += std.f32.exp(0.0 - q * 13.0) * std.f32.sin(q * 34.0) * (if i == 3 { -1.0 } else { 1.0 }) }
     }
-    let lean = jolt * 0.012
+    let lean = jolt * 0.010
     let (sl, cl) = std.f32.sin_cos(lean)
-    let tense = ramp(t, 0.0, 0.10) * (1.0 - ramp(t, 1.25, 1.5))
-    let roots: Vec<P> = []
-    let r = Rng.new(c.seed ^ 77)
-    for l in c.limbs {
-        let at = out.nodes.len()
-        let first = l.gone(0, t)
-        let p = P.lerp(l.a.root, l.b.root, if l.still { 0.0 } else { first })
-        let quake = if l.still { 0.0 } else { tense * (0.012 + 0.035 * dread) }
-        for i in 0..SEGS + 1 {
-            let q = std.num.min<u64>(i / BONE, 3)
-            let g = if l.still { 1.0 } else { l.gone(q, t) }
-            // Bones thin as they are pulled, and the joints between them swell.
-            let busy = if l.still { 0.0 } else { ramp(t, BEATS[l.one[q]] - 0.12, BEATS[l.one[q]]) * (1.0 - ramp(t, BEATS[l.two[q]], BEATS[l.two[q]] + 0.22)) }
-            let knob = i % BONE == 0 && i > 0 && i < SEGS
-            let base = std.f32.max(lerp(l.a.r[i], l.b.r[i], g), 0.0)
-            let rad = base * (1.0 - 0.34 * busy) + (if knob { busy * (0.0035 + base * 0.62) } else { 0.0 })
-            out.nodes.push(Node { x: p.x * cl - p.y * sl, y: p.x * sl + p.y * cl + jolt * 0.004, r: rad })
-            if i == SEGS { break }
-            let shake = quake * std.f32.sin(t * 118.0 + l.seed + q.to_f32() * 2.1) * (0.4 + q.to_f32() * 0.5)
-            // Between snaps a bone is straight: its own curve only comes back once it has set.
-            let k = q * BONE
-            let ha = lerp(l.a.head[i], (l.a.head[k] + l.a.head[k + 3]) * 0.5, busy * 0.85)
-            let hb = lerp(l.b.head[i], (l.b.head[k] + l.b.head[k + 3]) * 0.5, busy * 0.85)
-            let h = if l.group != 0 { l.b.head[i] } else { lerp(ha, hb, g) + shake }
-            let len = std.f32.max(lerp(l.a.len[i], l.b.len[i], g), 0.0)
+    let n = c.limbs.len()
+    let all: Vec<Node> = Vec.filled<Node>(n * (SEGS + 1), Node { x: 0.0, y: 0.0, r: 0.0 })
+    // Heaviest first, so what a blade hangs from has always been moved before it.
+    for i in c.order {
+        let l = c.limbs[i]
+        let at = i * (SEGS + 1)
+        let first = if l.still { 1.0 } else { l.gone(0, t) }
+        let p = P.lerp(l.a.root, l.b.root, first)
+        if l.ha is .Some(a) { if l.hb is .Some(b) {
+            let e = all[a.on * (SEGS + 1) + a.node]
+            let f = all[b.on * (SEGS + 1) + b.node]
+            p = P.lerp(P { x: e.x + a.off.x, y: e.y + a.off.y }, P { x: f.x + b.off.x, y: f.y + b.off.y }, first)
+        } }
+        for q in 0..SEGS + 1 {
+            let bone = std.num.min<u64>(q / BONE, 3)
+            let g = if l.still { 1.0 } else { l.gone(bone, t) }
+            all[at + q] = Node { x: p.x, y: p.y, r: std.f32.max(lerp(l.a.r[q], l.b.r[q], g), 0.0) }
+            if q == SEGS { break }
+// A joint trembles only while it is about to give, and then it is still.
+            let soon = t - BEATS[l.one[bone]]
+            let shake = if l.still || l.group != 0 || soon > 0.0 || soon < -0.13 { 0.0 } else { 0.020 * ramp(soon, -0.13, -0.02) * std.f32.sin(t * 84.0 + l.seed) }
+            let h = lerp(l.a.head[q], l.b.head[q], g) + shake
+            let len = std.f32.max(lerp(l.a.len[q], l.b.len[q], g), 0.0)
             p = P { x: p.x + std.f32.cos(h) * len, y: p.y + std.f32.sin(h) * len }
         }
-        // Once a fist has closed there is nothing left to paint, not even a dot.
-        let most: f32 = 0.0
-        for i in at..out.nodes.len() { most = std.f32.max(most, out.nodes[i].r) }
-        if most < 0.0012 { out.nodes.truncate(at); continue }
-        let w = std.f32.max(lerp(l.a.w, l.b.w, ui.clamp01(first)), 0.002)
-        out.bounds.push(wrap(out.nodes.view_of(), at, w, l.group))
-        roots.push(P { x: out.nodes[at].x, y: out.nodes[at].y })
-        // The skin splits across a knuckle as it goes, and closes again behind it.
+    }
+    let r = Rng.new(c.seed ^ 77)
+    for i in 0..n {
+        let l = c.limbs[i]
+        let at = out.nodes.len()
+        for q in 0..SEGS + 1 {
+            let e = all[i * (SEGS + 1) + q]
+            out.nodes.push(Node { x: e.x * cl - e.y * sl, y: e.x * sl + e.y * cl + jolt * 0.003, r: e.r })
+        }
+        out.bounds.push(wrap(out.nodes.view_of(), at, std.f32.max(lerp(l.a.w, l.b.w, ui.clamp01(l.gone(0, t))), 0.001), l.group))
+        // The skin splits across a joint as it goes, and closes again behind it.
         if l.still { continue }
         for q in 1..4u64 {
             let s = t - BEATS[l.one[q]]
-            let open = if s < 0.0 || s > 0.30 { 0.0 } else { ramp(s, 0.0, 0.03) * (1.0 - ramp(s, 0.06, 0.30)) }
-            let torn = r.chance(0.45)
+            let open = if s < 0.0 || s > 0.26 { 0.0 } else { ramp(s, 0.0, 0.03) * (1.0 - ramp(s, 0.05, 0.26)) }
+            let torn = r.chance(0.30)
             let e = out.nodes[at + q * BONE]
-            if open <= 0.02 || !torn || e.r < 0.008 { continue }
+            if open <= 0.02 || !torn || e.r < 0.012 { continue }
             tear(mut out, e, out.nodes[at + q * BONE - 1], open, l.seed + q.to_f32())
         }
     }
-    if tense > 0.05 { out.sinews(roots, tense) }
     move out
 }
 
@@ -219,38 +278,4 @@ priv fn tear(mut d: Design, e: Node, back: Node, open: f32, seed: f32) {
         d.cut_nodes.push(Node { x: e.x + c * far * u - s * jag, y: e.y + s * far * u + c * jag, r: thick })
     }
     d.cut_bounds.push(wrap(d.cut_nodes.view_of(), at, 0.004, 0))
-}
-
-/// Strings of skin from every root that has come away to the nearest flesh.
-priv fn Design.sinews(mut d: Design, roots: Vec<P>, tense: f32) {
-    let n = roots.len()
-    for i in 0..n {
-        let p = roots[i]
-        let own = d.nodes[d.bounds[i].at].r
-        let best: f32 = 0.34
-        let to = p
-        let mine: f32 = 0.0
-        for q in 0..n {
-            let b = d.bounds[q]
-            if q == i || b.w < d.bounds[i].w * 0.7 { continue }
-            if p.x < b.lo.x - best || p.x > b.hi.x + best || p.y < b.lo.y - best || p.y > b.hi.y + best { continue }
-            let k: u64 = 0
-            while k < b.n {
-                let e = d.nodes[b.at + k]
-                let far = P.dist(p, P { x: e.x, y: e.y }) - e.r
-                if far < best { best = far; to = P { x: e.x, y: e.y }; mine = e.r }
-                k += 2
-            }
-        }
-        // Touching already, or nothing near enough to hold on to.
-        if best < own * 0.5 || best >= 0.34 || mine < 0.003 { continue }
-        let at = d.nodes.len()
-        let thin = std.f32.max(0.0062 - best * 0.010, 0.0026) * tense
-        for k in 0..7u64 {
-            let u = k.to_f32() / 6.0
-            let sag = 0.10 * best * std.f32.sin(u * std.f32.PI)
-            d.nodes.push(Node { x: lerp(p.x, to.x, u) + sag * 0.4, y: lerp(p.y, to.y, u) + sag, r: thin * (1.0 + 1.6 * (2.0 * u - 1.0) * (2.0 * u - 1.0)) })
-        }
-        d.bounds.push(wrap(d.nodes.view_of(), at, thin * 2.0, 0))
-    }
 }

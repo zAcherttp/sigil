@@ -1,0 +1,144 @@
+/// A short film of how the tool is meant to be used: a hand draws one small shape, then draws a whole
+/// tattoo that is built from nothing else. Every frame is painted by the app's own engine.
+namespace sigil
+
+const ATOM_AT: f32 = 0.5
+const ATOM_FOR: f32 = 2.0
+/// When the atom has been put away in its corner and the piece begins.
+const PIECE_AT: f32 = 4.0
+
+pub struct Demo { reel: Reel, atom: Vec<P>, big: Board = Board {}, small: Board = Board {}, at: u64 = 0, total: u64 = 0 }
+
+priv fn walk(ctl: Vec<P>) -> Vec<P> {
+    let way = Way.new(ctl)
+    let out: Vec<P> = []
+    let n = (way.len() * 70.0).to_u64() + 8
+    for i in 0..n { let (p, _) = way.at(way.len() * i.to_f32() / (n - 1).to_f32()); out.push(p) }
+    move out
+}
+
+priv fn stroke_of(tool: Tool, size: f32, ctl: Vec<P>) -> Mark { Mark { tool, grower: .Atoms, size, pts: walk(ctl) } }
+
+pub fn Demo.new() -> Demo {
+    // One claw: it leaves the root leaning back, swings over, and flicks up into a needle.
+    let atom = walk([P { x: -0.18, y: 0.62 }, P { x: -0.34, y: 0.30 }, P { x: -0.24, y: -0.04 }, P { x: 0.08, y: -0.18 }, P { x: 0.38, y: -0.32 }, P { x: 0.58, y: -0.78 }])
+    let own: Vec<Thorn> = [read_thorn(atom), Thorn {}, Thorn {}]
+    let cfg = Cfg { form: .Blank, seed: 5, detail: 5, sym: 11, growth: 0.62, thorns: 0.62, curl: 0.4, weight: 0.62, flow: 0.45, chaos: 0.12 }
+    let marks: Vec<Mark> = [
+        stroke_of(.Spine, 0.92, [P { x: 0.05, y: -0.24 }, P { x: 0.22, y: -0.46 }, P { x: 0.46, y: -0.50 }, P { x: 0.62, y: -0.30 }, P { x: 0.56, y: -0.02 }, P { x: 0.38, y: 0.20 }])
+        stroke_of(.Spine, 0.74, [P { x: 0.05, y: -0.28 }, P { x: 0.11, y: -0.02 }, P { x: 0.20, y: 0.22 }, P { x: 0.15, y: 0.46 }, P { x: 0.03, y: 0.68 }])
+        stroke_of(.Eye, 1.0, [P { x: 0.0, y: -0.14 }, P { x: 0.09, y: -0.14 }])
+        stroke_of(.Blade, 1.1, [P { x: 0.0, y: -0.26 }, P { x: 0.0, y: -0.58 }, P { x: 0.0, y: -0.92 }])
+        stroke_of(.Blade, 0.9, [P { x: 0.0, y: 0.56 }, P { x: 0.0, y: 0.76 }, P { x: 0.0, y: 0.98 }])
+    ]
+    let base = build_with(cfg, [], [], own)
+    let last = build_with(cfg, [], marks, own)
+    let r = Reel.new("", cfg, move base, marks, last, Lay {}, .Liquid, Skin.Void.palette())
+    r.times = [3.2, 2.4, 0.8, 0.7, 0.6]
+    let drawn: f32 = 0.0
+    for t in r.times { drawn += t }
+    Demo { reel: move r, atom: move atom, total: ((PIECE_AT + drawn + 5.2) * 60.0).to_u64() }
+}
+
+/// The atom as far as it has been drawn, at `size` about `c`.
+priv fn claw(line: Vec<P>, part: f32, size: f32) -> Design {
+    let n = std.num.clamp<u64>((line.len().to_f32() * part).to_u64(), 2, line.len())
+    let w = Work {}
+    for i in 0..n { w.pts.push(P { x: line[i].x * size, y: line[i].y * size }) }
+    w.blades.push(Blade { at: 0, n, w: 0.085 * size * std.f32.sqrt(part), prof: .Horn, t0: 0.0, t1: 1.0, solo: true })
+    // The floor it stands on is the line it will grow from.
+    w.pts.push(P { x: -0.62 * size, y: 0.62 * size })
+    w.pts.push(P { x: 0.42 * size, y: 0.62 * size })
+    w.blades.push(Blade { at: n, n: 2, w: 0.020 * size, prof: .Rope, t0: 0.0, t1: 1.0, solo: true })
+    let d = Design { work: move w }
+    d.seal()
+    move d
+}
+
+/// A soft dot of `ink` at a pixel, for the pen.
+priv fn dot(mut px: Vec<u8>, w: u64, h: u64, x: f32, y: f32, r: f32, ink: ui.Color, a: f32) {
+    let c = pack(ink)
+    let x0 = std.f32.max(x - r - 1.0, 0.0).to_u64()
+    let y0 = std.f32.max(y - r - 1.0, 0.0).to_u64()
+    for j in y0..std.num.min<u64>((std.f32.max(y + r, 0.0)).to_u64() + 2, h) { for i in x0..std.num.min<u64>((std.f32.max(x + r, 0.0)).to_u64() + 2, w) {
+        let far = P.dist(P { x: i.to_f32(), y: j.to_f32() }, P { x, y })
+        let k = ui.clamp01(r - far + 0.5) * a
+        if k <= 0.0 { continue }
+        let o = (j * w + i) * 4
+        for q in 0..3u64 { let to = ((c >> (q.to_u32() * 8u32)) & 255u32).to_f32(); px[o + q] = lerp(px[o + q].to_f32(), to, k).to_u8() }
+    } }
+}
+
+/// The hand: the last of its line, and the pen's tip.
+priv fn pen(mut px: Vec<u8>, w: u64, h: u64, line: Vec<P>, part: f32, k: f32) {
+    let n = std.num.clamp<u64>((line.len().to_f32() * part).to_u64(), 1, line.len())
+    let red = rgb(0xFF2B3D)
+    let from = if n > 34 { n - 34 } else { 0 }
+    for i in from + 1..n {
+        for s in 0..6u64 {
+            let p = P.lerp(line[i - 1], line[i], s.to_f32() / 6.0)
+            dot(mut px, w, h, w.to_f32() * 0.5 + p.x * k, h.to_f32() * 0.5 + p.y * k, 2.6, red, (i - from).to_f32() / (n - from).to_f32())
+        }
+    }
+    let p = line[n - 1]
+    dot(mut px, w, h, w.to_f32() * 0.5 + p.x * k, h.to_f32() * 0.5 + p.y * k, 13.0, rgb(0xFFFFFF), 0.95)
+    dot(mut px, w, h, w.to_f32() * 0.5 + p.x * k, h.to_f32() * 0.5 + p.y * k, 9.0, red, 1.0)
+}
+
+/// Paints the next frame.
+pub fn Demo.step(mut d: Demo, fire: Fire) -> Vec<u8> needs { std.tasks.Tasks } {
+    let t = d.at.to_f32() / 60.0
+    d.at += 1
+    let wide = CLIP_W.to_f32() * 0.5
+    let high = CLIP_H.to_f32() * 0.5
+    let look = Look { line: .Liquid, pal: Skin.Void.palette() }
+    let part = ramp((t - ATOM_AT) / ATOM_FOR, 0.0, 1.0)
+    if t < PIECE_AT {
+        let k: f32 = 230.0
+        d.big.aim(View { x: wide * 0.5, y: high * 0.5, k, w: wide, h: high, z: 2 })
+        // Once drawn it is put away in the corner, where it stays in sight.
+        let away = ramp(t, PIECE_AT - 0.9, PIECE_AT - 0.1)
+        let size = lerp(1.0, 0.24, away)
+        let c = claw(d.atom, std.f32.max(part, 0.02), size)
+        let shift = P { x: lerp(0.0, (62.0 - wide * 0.5) / k, away), y: lerp(0.0, (66.0 - high * 0.5) / k, away) }
+        let moved = Work {}
+        for p in c.work.pts { moved.pts.push(P { x: p.x + shift.x, y: p.y + shift.y }) }
+        for b in c.work.blades { moved.blades.push(b) }
+        let m = Design { work: move moved }
+        m.seal()
+        d.big.update(m, 0.3, m.bounds.len(), look, false, fire)
+        let (px, w, h) = d.big.page()
+        if part < 1.0 { pen(mut px, w, h, d.atom, part, k * 2.0) }
+        return move px
+    }
+    let since = t - PIECE_AT
+    let drawn: f32 = 0.0
+    for x in d.reel.times { drawn += x }
+    // Last, the finished piece as it would sit on skin.
+    if since > drawn + 2.4 {
+        d.reel.look.line = .Solid
+        d.reel.look.pal = Skin.Void.palette()
+        d.reel.look.pal = skin_palette(6)
+    }
+    d.reel.at = (since * 60.0).to_u64()
+    d.reel.step(Photo {}, rgb(0x000000), fire)
+    let (px, w, h) = d.reel.board.page()
+    let from: f32 = 0.0
+    for i in 0..d.reel.marks.len() {
+        let x = d.reel.times[i]
+        if since >= from && since < from + x { pen(mut px, w, h, d.reel.marks[i].pts, ramp((since - from) / x, 0.0, 1.0), d.reel.board.view.k * 2.0) }
+        from += x
+    }
+    let c = claw(d.atom, 1.0, 1.0)
+    d.small.aim(View { x: 62.0, y: 66.0, k: 230.0 * 0.24, w: 124.0, h: 128.0, z: 2 })
+    d.small.update(c, 0.3, c.bounds.len(), Look { line: d.reel.look.line, pal: d.reel.look.pal }, false, fire)
+    let (tag, tw, th) = d.small.page()
+    let ground = pack(d.reel.look.pal.bg)
+    for y in 0..th { for x in 0..tw {
+        let a = (y * tw + x) * 4
+        if tag[a] == (ground & 255u32).to_u8() && tag[a + 1] == ((ground >> 8) & 255u32).to_u8() { continue }
+        let o = (y * w + x) * 4
+        for q in 0..3u64 { px[o + q] = tag[a + q] }
+    } }
+    move px
+}

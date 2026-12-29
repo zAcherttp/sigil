@@ -10,8 +10,8 @@ const FORM_NAMES: [str; 8] = ["Link", "Spine", "Mask", "Heart", "Tendril", "Halo
 pub const TURNS: [u64; 6] = [1, 3, 4, 5, 6, 8]
 pub const TOOLS: [Tool; 6] = [.Spine, .Blade, .Eye, .Cut, .Pull, .Erase]
 const TOOL_NAMES: [str; 6] = ["Spine", "Blade", "Eye", "Cut", "Pull", "Erase"]
-pub const GROWERS: [Grower; 5] = [.Links, .Horns, .Flames, .Ribs, .Wire]
-const GROWER_NAMES: [str; 5] = ["Links", "Horns", "Flames", "Ribs", "Wire"]
+pub const GROWERS: [Grower; 6] = [.Links, .Horns, .Flames, .Ribs, .Wire, .Atoms]
+const GROWER_NAMES: [str; 6] = ["Links", "Horns", "Flames", "Ribs", "Wire", "Yours"]
 pub const BAR_H: f32 = 98.0
 pub const LINES: [Line; 3] = [.Solid, .Outline, .Liquid]
 pub const SKINS: [Skin; 5] = [.Skin, .Paper, .Void, .Stencil, .Blood]
@@ -340,7 +340,7 @@ pub fn State.picture(mut s: State, vp: ui.Size, z: u64) needs { std.tasks.Tasks 
             let body = c.pose()
             if s.lay.on() { body = body.laid(s.lay) }
             s.laid_for = 0
-            s.board.update(body, s.cfg.flow * c.slack(), body.bounds.len(), Look { line: s.line, pal: s.inks(), clock: s.clock }, s.repaint, s.rite.fire)
+            s.board.update(body, s.cfg.flow * c.melt(), body.bounds.len(), Look { line: s.line, pal: s.inks(), clock: s.clock }, s.repaint, s.rite.fire)
             s.repaint = false
             return
         }
@@ -382,7 +382,7 @@ priv fn State.picture_tiles(mut s: State, z: u64) needs { std.tasks.Tasks } {
 
 /// How wide each spine button is in a window `w` wide.
 priv fn grow_width(w: f32) -> f32 {
-    std.num.clamp<f32>(std.f32.floor((w - PANEL_W - 32.0 - 6.0 * TOOL_W - 5.0 * 4.0 - 4.0 * 4.0 - 36.0 - 28.0 - 140.0) / 5.0), 40.0, 92.0)
+    std.num.clamp<f32>(std.f32.floor((w - PANEL_W - 32.0 - 6.0 * TOOL_W - 5.0 * 4.0 - 5.0 * 4.0 - 36.0 - 28.0 - 140.0) / 6.0), 40.0, 92.0)
 }
 
 /// Paints the pictures on the buttons that changed: the spines with the sliders, all with the skin.
@@ -523,7 +523,12 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .PickMirror(i) => { s.keep_past(); s.cfg.sym = s.cfg.sym / 10 * 10 + i; s.rebuild(); s.grown = 1.0 }
         .PickTurn(i) => { s.keep_past(); s.cfg.sym = TURNS[i] * 10 + s.cfg.sym % 10; s.rebuild(); s.grown = 1.0 }
         .PickTool(i) => s.tool = TOOLS[i]
-        .PickGrower(i) => { s.tool = .Spine; s.grower = GROWERS[i] }
+        .PickGrower(i) => {
+            s.tool = .Spine
+            s.grower = GROWERS[i]
+            // Nothing of yours yet: go to where it is drawn.
+            if s.grower is .Atoms && !s.has_own() { s.tab = .Style }
+        }
         .Clear => {
             s.keep_past()
             s.word = []
@@ -576,6 +581,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             if !t.pts.is_empty() {
                 s.keep_past()
                 s.own[s.pad] = move t
+                s.tool = .Spine
+                s.grower = .Atoms
                 s.own_changed()
             }
             s.pad = 99
@@ -659,6 +666,9 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
     }
     move cmds
 }
+
+/// Whether any atom has been drawn.
+pub fn State.has_own(s: State) -> bool { for t in s.own { if !t.pts.is_empty() { return true } }; false }
 
 /// Regrows everything after a drawn thorn changed, and has it kept for next time.
 priv fn State.own_changed(mut s: State) {
@@ -807,13 +817,13 @@ priv fn bar(s: State, mut v: ui.View<Msg>, pal: Palette) {
     let tool_ix: u64 = 0
     for i in 0..6u64 { if TOOLS[i] == s.tool { tool_ix = i } }
     let grow_ix: u64 = 0
-    for i in 0..5u64 { if GROWERS[i] == s.grower { grow_ix = i } }
+    for i in 0..6u64 { if GROWERS[i] == s.grower { grow_ix = i } }
     v.row("bar", ui.Box { w: .Fill, h: .Fixed { pt: BAR_H }, gap: 12.0, align: .Center, style: st }) { mut v =>
         v.row("tools", ui.Box { w: .Fixed { pt: 6.0 * TOOL_W + 20.0 }, gap: 4.0 }) { mut v =>
             for i in 0..6u64 { pick(s, mut v, pal, AT_TOOL + i, TOOL_NAMES[i], i == tool_ix, .PickTool(i)) }
         }
-        v.row("growers", ui.Box { w: .Fixed { pt: 5.0 * s.pic_w(AT_GROW) + 16.0 }, gap: 4.0 }) { mut v =>
-            for i in 0..5u64 { pick(s, mut v, pal, AT_GROW + i, GROWER_NAMES[i], s.tool is .Spine && i == grow_ix, .PickGrower(i)) }
+        v.row("growers", ui.Box { w: .Fixed { pt: 6.0 * s.pic_w(AT_GROW) + 20.0 }, gap: 4.0 }) { mut v =>
+            for i in 0..6u64 { pick(s, mut v, pal, AT_GROW + i, GROWER_NAMES[i], s.tool is .Spine && i == grow_ix, .PickGrower(i)) }
         }
         if !(s.tool is .Erase) {
             let name = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(12.5, ui.FACE_MEDIUM) })
@@ -891,13 +901,11 @@ priv fn style_tab(s: State, mut v: ui.View<Msg>, pal: Palette, theme: ui.tokens.
         choices(s, mut v, pal, "Ground", AT_SKIN, SKIN_NAMES, skin_ix) { i => Msg.PickSkin(i) }
     tones(s, mut v, pal)
 
-    heading(mut v, pal, "Your own thorns")
+    heading(mut v, pal, "Your atoms")
     let line = v.style(ui.Style { color: .Some(pal.text), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-    v.text_box("own_how", "Draw one from the root up. Everything grows them from then on.", .Fill, .Hug, line)
+    v.text_box("own_how", "Draw one small shape, from the root up. Yours grows only that, and every other brush uses it for its thorns.", .Fill, .Hug, line)
     v.row("pads", ui.Box { gap: 8.0 }) { mut v => for i in 0..PADS { pad(s, mut v, pal, i) } }
-    let any = false
-    for t in s.own { if !t.pts.is_empty() { any = true } }
-    if any { v.row("own_acts", ui.Box {}) { mut v => act(mut v, pal, "own_clear", "Go back to the built-in thorns", false, .OwnClear) } }
+    if s.has_own() { v.row("own_acts", ui.Box {}) { mut v => act(mut v, pal, "own_clear", "Clear your atoms", false, .OwnClear) } }
 }
 
 /// Ten squares of one size, one for each skin tone, and a button that picks for you.
@@ -943,7 +951,7 @@ priv fn pad(s: State, mut v: ui.View<Msg>, pal: Palette, i: u64) {
                 .End | .Cancel => .Some(Msg.OwnUp)
             }
         }
-        v.describe_label("Thorn ${i + 1}")
+        v.describe_label("Atom ${i + 1}")
         let segs: Vec<Seg> = []
         let floor = PAD_H - 14.0
         segs.push(Seg { a: P { x: 8.0, y: floor }, c: P { x: 8.0, y: floor }, b: P { x: PAD_W - 8.0, y: floor }, w: 3.0, ink: pal.ink, flat: true })

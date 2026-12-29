@@ -72,7 +72,7 @@ pub fn Reel.step(mut r: Reel, photo: Photo, bg: ui.Color, fire: Fire) needs { st
     settled = r.now.bounds.len()
     if r.done < r.marks.len() && t >= from {
         let m = r.marks[r.done].duplicate()
-        let part = (m.pts.len().to_f32() * ramp((t - from) / r.times[r.done], -0.35, 1.0)).to_u64()
+        let part = (m.pts.len().to_f32() * ramp((t - from) / r.times[r.done], 0.0, 1.0)).to_u64()
         m.pts.truncate(std.num.clamp<u64>(part, 2, m.pts.len()))
         r.undo_live()
         if m.tool is .Pull && r.whole is .None { r.whole = .Some(r.now.twin()) }

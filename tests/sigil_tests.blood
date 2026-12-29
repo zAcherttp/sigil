@@ -71,6 +71,7 @@ test "drawn horns are one body under every mirror and turn" { assert grows_whole
 test "drawn flames are one body under every mirror and turn" { assert grows_whole(.Flames) }
 test "drawn ribs are one body under every mirror and turn" { assert grows_whole(.Ribs) }
 test "drawn wire is one body under every mirror and turn" { assert grows_whole(.Wire) }
+test "drawn atoms are one body under every mirror and turn" { assert grows_whole(.Atoms) }
 
 test "copies land where the mirrors say" {
     let p = P { x: 0.3, y: 0.2 }

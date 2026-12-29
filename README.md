@@ -4,6 +4,12 @@ A cyber-sigilism tattoo generator you can draw with: a native Mac app written in
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/wing-dark.svg"><img alt="An angel wing" src="docs/wing-light.svg" width="680"></picture></p>
 
+## Your shape, not the machine's
+
+<p align="center"><img alt="One drawn shape becomes a whole tattoo in five strokes" src="docs/growing.gif" width="400"></p>
+
+There is no image model in it: no training data and no prompts. You draw one small shape, an *atom*, then draw lines, and the **Yours** brush builds the piece from that shape alone. The tool does the repeating, mirroring and joining; the drawing is the artist's.
+
 ![A wing in the app](docs/app.png)
 
 <p align="center">
@@ -31,7 +37,7 @@ blood test --release
 
 | Key | Tool | Drag to |
 |---|---|---|
-| 1 | Spine | draw a line that Links, Horns, Flames, Ribs or Wire grow out of, live |
+| 1 | Spine | draw a line that Links, Horns, Flames, Ribs, Wire or your own atoms grow out of, live |
 | 2 | Blade | cut one clean blade, nothing added |
 | 3 | Eye | open a round hole hugged by crescents |
 | 4 | Cut | carve a gap (the only thing that can split the piece) |
@@ -44,11 +50,9 @@ Every button shows the stroke it makes, and the spines follow the sliders. **Siz
 
 Start from a form (Link, Spine, Mask, Heart, Tendril, Halo, Wing) and draw over it, or press **Clear** for an empty stage. **Flow** sets how far joints web together. **Line** is Liquid (shaded metal, the default), Outline or Solid.
 
-<p align="center"><img alt="A sigil growing" src="docs/growing.gif" width="420"></p>
-
 **Bind an intention** turns a wish into a sigil: vowels and repeats are struck out, the other letters are traced across a wheel, and the trace grows. Keep it, or burn it.
 
-**Your own thorns** (Style tab): draw one from the root up, and every spine and form grows it in place of the built-in ones. They are kept in `~/Library/Application Support/Sigil`.
+**Your atoms** (Style tab): draw up to three small shapes, each from the root up. The **Yours** brush grows only them; every other brush and form uses them for its thorns. They are kept in `~/Library/Application Support/Sigil`.
 
 **Skin tone** (Style tab): the ten tones of the [Monk Skin Tone scale](https://skintone.google), all shown the same size. **Random tone** deals all ten before any repeats, and each launch has a random one ready, so none is the default.
 
@@ -82,7 +86,7 @@ The limits start at 0.5 mm lines and 1 mm gaps. Those are only starting points: 
 |---|---|
 | `src/art` | the art itself: `geo` blades and symmetry, `forms`, `grow` tools and spines, `flesh` one closed contour, `check` the tattoo check, `lay` placing on a body, `own` drawn thorns, `wordmark` |
 | `src/live` | what moves on screen: `board` the tiles, `ink` skins and metal, `crack` how one design breaks into the next, `photo`, `fire` |
-| `src/save` | files: `svg`, `stencil`, `reel`, and `mac` for the calls into macOS |
+| `src/save` | files: `svg`, `stencil`, `reel`, `demo` the film above, and `mac` for the calls into macOS |
 | `src/app` | state and screens: `app`, `samples` on the buttons, `ritual` and `rite`, `main`, `bench` |
 | `src/mac` | the Objective-C those calls reach: photos, PNG and video |
 | `tests`, `scripts`, `docs` | tests, offscreen renders, and the pictures on this page |
