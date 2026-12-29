@@ -98,11 +98,33 @@ test "a photo shows through where there is no ink" {
         b.aim(View { x: 128.0, y: 128.0, k: 100.0, w: 256.0, h: 256.0, z: 2 })
         assert b.cover(p, rgb(0xFFFFFF)) && !b.cover(p, rgb(0xFFFFFF))
         let d = build(Cfg { form: .Link, seed: 7, detail: 7 }, [], [])
-        b.update(d, 0.5, d.bounds.len(), Look { line: .Solid, pal: Skin.Paper.palette().on_photo(.Skin) }, .All, Fire {})
+        b.update(d, 0.5, d.bounds.len(), Look { line: .Solid, pal: Skin.Paper.palette().on_photo(.Skin) }, true, Fire {})
         let (px, w, _) = b.page()
         assert px[(200 * w + 40) * 4] == 200u8
         let dark: u64 = 0
         for i in 0..px.len() / 4 { if px[i * 4] < 60u8 { dark += 1 } }
         assert dark > 1000
+    }
+}
+
+test "changing the ground repaints every tile, with or without art on it" {
+    provide { std.tasks.PoolTasks } {
+        let s = State.open(Cfg { seed: 7 })
+        s.grown = 1.0
+        let vp = ui.Size { w: 1180.0, h: 850.0 }
+        s.picture(vp, 2)
+        assert !s.moving()
+        for i in 0..4u64 {
+            let _ = on(mut s, match i { 0 => .PickTone(9), 1 => .PickSkin(1), 2 => .PickSkin(2), _ => .PickTone(5) }, ui.Cmds.new<Msg>())
+            s.picture(vp, 2)
+            let c = pack(s.palette().bg)
+            let bare: u64 = 0
+            for t in s.board.tiles {
+                if !t.bare { continue }
+                bare += 1
+                assert t.px[0] == (c & 255u32).to_u8() && t.px[1] == ((c >> 8) & 255u32).to_u8() && !t.sent
+            }
+            assert bare > 3
+        }
     }
 }

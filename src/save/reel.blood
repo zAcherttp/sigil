@@ -84,6 +84,6 @@ pub fn Reel.step(mut r: Reel, photo: Photo, bg: ui.Color, fire: Fire) needs { st
     let _ = r.board.cover(photo, bg)
     let over = r.done == r.marks.len() && t >= r.form_time
     if over { r.now = r.last.twin(); settled = r.now.bounds.len() }
-    if r.lay.on() { let d = r.now.laid(r.lay); r.board.update(d, r.cfg.flow, settled, r.look, .All, fire) } else { r.board.update(r.now, r.cfg.flow, settled, r.look, .All, fire) }
+    if r.lay.on() { let d = r.now.laid(r.lay); r.board.update(d, r.cfg.flow, settled, r.look, true, fire) } else { r.board.update(r.now, r.cfg.flow, settled, r.look, true, fire) }
     r.at += 1
 }

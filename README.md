@@ -42,7 +42,7 @@ Every button shows the stroke it makes, and the spines follow the sliders. **Siz
 
 **Mirror** copies every stroke across one axis or two. **Turn** repeats it 3 to 8 times round the centre. They combine.
 
-Start from a form (Link, Spine, Mask, Heart, Tendril, Halo, Wing) and draw over it, or press **Clear** for an empty stage. **Flow** sets how far joints web together. **Line** is Solid, Outline or Liquid (moving metal).
+Start from a form (Link, Spine, Mask, Heart, Tendril, Halo, Wing) and draw over it, or press **Clear** for an empty stage. **Flow** sets how far joints web together. **Line** is Liquid (shaded metal, the default), Outline or Solid.
 
 <p align="center"><img alt="A sigil growing" src="docs/growing.gif" width="420"></p>
 
@@ -98,3 +98,7 @@ The limits start at 0.5 mm lines and 1 mm gaps. Those are only starting points: 
 Measure it: `build/sigil --at bench --line liquid` (or `bench-long`), and `--trace on` for frame pacing in a real window.
 
 Without a window: `build/sigil --word "be free" --line liquid --skin void --svg out.svg` (also `--form`, `--seed`, `--mirror`, `--turn`, `--growth`, `--thorns`, `--curl`, `--weight`, `--flow`, `--chaos`). Build it with `blood build -o build/sigil`.
+
+## Licence
+
+[MIT](LICENSE)

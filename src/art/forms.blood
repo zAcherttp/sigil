@@ -278,35 +278,51 @@ priv fn halo(mut g: Gen) {
     let _ = g.sweep(Sweep { from: P { x: k * inner, y: s * inner }, head: mid + std.f32.PI, len: inner * 0.7, k1: spin * 1.6, w: 0.018, t0: 0.2, t1: 0.5 })
 }
 
-/// A wing, raised: one bent bone, and three rows of feathers off it, longest at the hand. The body is
-/// at its left, so one mirror makes a pair.
+/// A wing with no feathers in it: spurred crescents for the bone, an eye at each joint, and long
+/// blades that sweep down and flick back out, barbed, with hooks and needles in the gaps. The body
+/// is at its left, so one mirror makes a pair.
 priv fn wing(mut g: Gen) {
-    let lift = g.r.jit(0.05)
-    let reach = g.r.range(0.95, 1.06)
-    let bone = g.through([
-        P { x: 0.13, y: 0.46 }, P { x: 0.12, y: 0.14 }, P { x: 0.25, y: -0.24 + lift }, P { x: 0.52, y: -0.54 + lift }
-        P { x: 0.84, y: -0.74 }, P { x: 1.14, y: -0.90 }, P { x: 1.44 * reach, y: -1.10 }
-    ], 0.050, .Moon, 0.0, 0.5)
-    let spine = g.w.blades[bone]
-    let n = 11 + (g.cfg.growth * 7.0).to_u64()
-    // Each feather of a row is broad where the row above it is thin, so skin shows between them.
-    for row in 0..3u64 {
-        let size: f32 = match row { 0 => 1.0, 1 => 0.55, _ => 0.28 }
-        let fat: f32 = match row { 0 => 0.058, 1 => 0.044, _ => 0.030 }
-        for i in 0..n {
-            let u = (i.to_f32() + 0.5 * (row % 2).to_f32()) / (n.to_f32() - 0.5)
-            let (p, _) = g.w.spot(spine, lerp(0.08, 0.95, u))
-            let len = lerp(0.52, 1.30, ramp(u, -0.15, 1.0)) * size * reach * g.r.range(0.97, 1.03)
-            let b = g.sweep(Sweep {
-                from: p, head: lerp(1.86, -0.20, std.f32.pow(u, 1.10)) + g.r.jit(0.015), len, k0: lerp(-0.30, 0.10, u), k1: lerp(0.10, 0.80 + g.cfg.curl * 0.5, u)
-                w: fat * lerp(0.85, 1.05, u), prof: .Feather, t0: 0.08 + u * 0.4, t1: 0.4 + u * 0.4
-            })
-            // One row is one body: its feathers touch without webbing over the slits between them.
-            g.w.blades[b].group = 700 + row
+    let lift = g.r.jit(0.06)
+    let root = P { x: 0.16, y: 0.30 }
+    let elbow = P { x: 0.22, y: -0.30 + lift }
+    let wrist = P { x: 0.74, y: -0.74 + lift }
+    let hand = P { x: 1.34, y: -0.98 }
+    // Bone: each crescent overshoots its joints, which is where the spurs come from.
+    let a = g.bow(root, elbow, -0.16, 0.24, 0.046, 0.0, 0.15)
+    let b = g.bow(elbow, wrist, -0.17, 0.20, 0.052, 0.1, 0.3)
+    let c = g.bow(wrist, hand, -0.13, 0.26, 0.042, 0.25, 0.45)
+    // A second, thinner line crossing under each, so the bone opens into slits.
+    let _ = g.bow(P { x: root.x + 0.05, y: root.y - 0.10 }, P { x: elbow.x + 0.12, y: elbow.y - 0.02 }, 0.12, 0.16, 0.022, 0.05, 0.2)
+    let _ = g.bow(P { x: elbow.x + 0.04, y: elbow.y + 0.06 }, P { x: wrist.x + 0.06, y: wrist.y + 0.07 }, 0.09, 0.14, 0.024, 0.15, 0.3)
+    g.cell(P { x: elbow.x + 0.055, y: elbow.y + 0.035 }, 0.062, 0.080, 0.5, 0.020, 0.1)
+    g.cell(P { x: wrist.x + 0.02, y: wrist.y + 0.055 }, 0.070, 0.056, 0.2, 0.020, 0.25)
+    let n = 9 + (g.cfg.growth * 6.0).to_u64()
+    for i in 0..n {
+        let u = i.to_f32() / (n - 1).to_f32()
+        // Along the three bones in turn.
+        let at = u * 2.55
+        let (p, _) = if at < 0.75 { g.w.spot(g.w.blades[a], 0.34 + at * 0.62) } else if at < 1.7 { g.w.spot(g.w.blades[b], 0.20 + (at - 0.75) * 0.66) } else { g.w.spot(g.w.blades[c], 0.24 + (at - 1.7) * 0.62) }
+        let head = lerp(1.66, 0.22, std.f32.pow(u, 1.15)) + g.r.jit(0.025)
+        // Long and short by turns: an even comb is a feather, an uneven one is a blade.
+        let len = lerp(0.80, 1.52, ramp(u, -0.1, 0.8)) * (if i % 2 == 0 { 1.0 } else { 0.74 }) * g.r.range(0.95, 1.05)
+        let blade = g.sweep(Sweep {
+            from: p, head: head - 0.34, len, k0: g.r.range(1.5, 1.8), k1: 0.0 - g.r.range(1.3, 1.7) - g.cfg.curl * 0.9, pow: 1.5
+            w: lerp(0.036, 0.046, u) * (if i % 2 == 0 { 1.0 } else { 0.76 }), prof: .Horn, t0: 0.15 + u * 0.35, t1: 0.5 + u * 0.4
+        })
+        // Barbs on the outer edge, thinning out toward the tip.
+        if i % 2 == 0 { g.dress(blade, 0.34, 0.62, 1 + (g.cfg.thorns * 1.6).to_u64(), .Right, 0.12) }
+        if i + 1 < n && i % 2 == 1 {
+            // In the gap: a hook turning in, or a bare needle.
+            let (q, h) = g.w.spot(g.w.blades[blade], 0.10)
+            if g.r.chance(0.35 + 0.4 * g.cfg.curl) { let _ = g.hook(q, h - 0.2, -1.0, 0.14 + 0.05 * u, 0.020, 0.3 + u * 0.4) }
+            else { let _ = g.sweep(Sweep { from: q, head: h - 0.42, len: len * 0.42, k0: 0.5, k1: -1.4, w: 0.019, prof: .Horn, t0: 0.3 + u * 0.3, t1: 0.6 + u * 0.3 }) }
         }
     }
-    // Thorns along the leading edge, and needles where it leaves the back and past the hand.
-    g.dress(bone, 0.30, 0.90, 2 + (g.cfg.thorns * 5.0).to_u64(), .Left, 0.18)
-    let _ = g.sweep(Sweep { from: P { x: 0.13, y: 0.36 }, head: 1.75, len: 0.62, k0: -0.5, k1: 0.4 + 3.4 * g.cfg.curl, w: 0.036, prof: .Horn, t0: 0.0, t1: 0.3 })
-    let _ = g.sweep(Sweep { from: P { x: 1.34 * reach, y: -1.02 }, head: -0.62, len: 0.42, k0: -0.2, k1: -1.2, w: 0.026, prof: .Horn, t0: 0.4, t1: 0.6 })
+    // The spires: off the wrist, off the elbow, on past the hand, and down the back.
+    let _ = g.sweep(Sweep { from: P { x: wrist.x - 0.05, y: wrist.y }, head: -1.75, len: 0.62, k0: 0.7, k1: -0.5, w: 0.034, prof: .Horn, t0: 0.3, t1: 0.6 })
+    let _ = g.sweep(Sweep { from: P { x: wrist.x - 0.16, y: wrist.y + 0.10 }, head: -2.1, len: 0.34, k0: 0.9, k1: -0.4, w: 0.024, prof: .Horn, t0: 0.3, t1: 0.5 })
+    let _ = g.sweep(Sweep { from: P { x: elbow.x - 0.02, y: elbow.y }, head: -2.0, len: 0.44, k0: 0.8, k1: 0.5, w: 0.028, prof: .Horn, t0: 0.15, t1: 0.4 })
+    let _ = g.sweep(Sweep { from: P { x: hand.x - 0.10, y: hand.y + 0.02 }, head: -0.50, len: 0.60, k0: 0.8, k1: -1.5, w: 0.030, prof: .Horn, t0: 0.45, t1: 0.7 })
+    let tail = g.sweep(Sweep { from: P { x: root.x, y: root.y - 0.06 }, head: 1.72, len: 0.70, k0: -0.7, k1: 0.9, w: 0.036, prof: .Horn, t0: 0.0, t1: 0.35 })
+    g.dress(tail, 0.15, 0.55, 1 + (g.cfg.thorns * 2.0).to_u64(), .Left, 0.15)
 }

@@ -106,7 +106,7 @@ test "a cut opens a gap and a pull moves the flesh" {
 priv fn board_for(d: Design, line: Line) -> Board needs { std.tasks.Tasks } {
     let b = Board {}
     b.aim(View { x: 300.0, y: 300.0, k: 260.0, w: 600.0, h: 600.0, z: 2 })
-    b.update(d, 0.5, d.bounds.len(), Look { line, pal: Skin.Paper.palette() }, .All, Fire {})
+    b.update(d, 0.5, d.bounds.len(), Look { line, pal: Skin.Paper.palette() }, true, Fire {})
     move b
 }
 
@@ -150,7 +150,7 @@ test "drawing a piece at a time paints exactly what painting it whole does" {
             r.s.picture(vp, 2)
             let whole = Board {}
             whole.aim(r.s.board.view)
-            whole.update(r.s.art, r.s.cfg.flow, r.s.art.bounds.len(), Look { line, pal: r.s.skin.palette(), clock: r.s.clock }, .All, Fire {})
+            whole.update(r.s.art, r.s.cfg.flow, r.s.art.bounds.len(), Look { line, pal: r.s.skin.palette(), clock: r.s.clock }, true, Fire {})
             for i in 0..whole.tiles.len() { assert whole.tiles[i].px == r.s.board.tiles[i].px }
         }
     }

@@ -54,7 +54,7 @@ pub fn Rng.chance(mut r: Rng, p: f32) -> bool { r.unit() < p }
 
 /// How a blade's width runs from root to tip.
 @derive(Copy, Eq)
-pub enum Prof { Moon, Horn, Hook, Rope, Limb, Feather }
+pub enum Prof { Moon, Horn, Hook, Rope, Limb }
 
 pub fn Prof.at(p: Prof, u: f32) -> f32 {
     let k = ui.clamp01(1.0 - u)
@@ -69,8 +69,6 @@ pub fn Prof.at(p: Prof, u: f32) -> f32 {
         .Rope => 0.45 + 0.55 * std.f32.sin(std.f32.PI * ui.clamp01(u))
         // One link of a drawn spine: `Blade.radius` runs it from `w` to `w1`.
         .Limb => 1.0
-        // Thin at the quill, broad past the middle, round at the end.
-        .Feather => (0.20 + 0.80 * ramp(u, 0.12, 0.66)) * std.f32.pow(k, 0.34)
     }
 }
 

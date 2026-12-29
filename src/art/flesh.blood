@@ -368,7 +368,7 @@ priv fn Field.slope(f: Field, c: u64) -> (f32, f32) {
 /// The height of the metal: a rounded bead, blurred so reflections run without a crease.
 priv fn Field.relief(f: Field) -> Vec<f32> {
     let a: Vec<f32> = Vec.with_capacity<f32>(f.d.len())
-    for d in f.d { a.push(ramp(0.0 - d, -0.004, 0.024)) }
+    for d in f.d { a.push(BEAD * ramp(0.0 - d, -0.004, 0.024) + SWELL * ui.clamp01((0.004 - d) / 0.080)) }
     let b = a.clone()
     for _ in 0..3u64 {
         for step in [1u64, f.nx] {
@@ -394,7 +394,7 @@ priv fn Field.fill(f: Field, mut out: Flesh, mut rows: Vec<Vec<f32>>, high: Vec<
             for c in 0..cuts.to_u64() {
                 let x0 = x + c.to_f32() * step
                 let mid = f.node(P { x: x0 + step * 0.5, y })
-                let fall = (high[mid - f.nx] - high[mid + f.nx]) / (2.0 * f.h)
+                let fall = ((high[mid - f.nx] - high[mid + f.nx]) * LIGHT_Y + (high[mid - 1] - high[mid + 1]) * LIGHT_X) / (2.0 * f.h)
                 out.spans.push(Span { y, x0, x1: x0 + step, t: f.time(mid), lean: std.num.clamp<f32>(fall * 0.017, -1.0, 1.0) })
             }
         }
@@ -404,7 +404,7 @@ priv fn Field.fill(f: Field, mut out: Flesh, mut rows: Vec<Vec<f32>>, high: Vec<
 /// Brightness of liquid metal leaning `q`: a bright ridge, a dark horizon under it, a glow at the
 /// foot.
 pub fn mirror(q: f32) -> f32 {
-    let at: [(f32, f32); 7] = [(-1.0, 0.14), (-0.70, 0.50), (-0.34, 1.0), (0.0, 0.84), (0.26, 0.05), (0.62, 0.20), (1.0, 0.80)]
+    let at: [(f32, f32); 7] = [(-1.0, 0.30), (-0.68, 0.62), (-0.40, 1.0), (0.0, 0.58), (0.30, 0.06), (0.66, 0.16), (1.0, 0.66)]
     for i in 1..7u64 {
         let (x1, v1) = at[i]
         if q <= x1 {

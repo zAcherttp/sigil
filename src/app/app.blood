@@ -113,7 +113,7 @@ pub enum Ask { Nothing, Svg, Picture, Stencil, Clip, Photo, Thorns }
 
 pub struct State {
     cfg: Cfg
-    line: Line = .Solid
+    line: Line = .Liquid
     skin: Skin = .Skin
     /// Which of the ten skin tones, and the ones the random button has not dealt yet.
     tone: u64 = 4
@@ -301,7 +301,7 @@ pub fn State.slider(s: State, which: u64) -> f32 {
 
 /// Whether another frame is due without waiting for an event.
 pub fn State.moving(s: State) -> bool {
-    s.grown < 1.0 || s.fresh || s.repaint || s.note_left > 0.0 || s.checking() || s.reel is .Some(_) || (s.line is .Liquid) || !(s.rite.phase is .Off)
+    s.grown < 1.0 || s.fresh || s.repaint || s.note_left > 0.0 || s.checking() || s.reel is .Some(_) || !(s.rite.phase is .Off)
 }
 
 /// Brings the pictures up to date for a window of `vp` points at `z` pixels each.
@@ -320,7 +320,7 @@ pub fn State.picture(mut s: State, vp: ui.Size, z: u64) needs { std.tasks.Tasks 
         }
         let settled = if s.base is .Some(n) { n.blades } else { s.art.bounds.len() }
         let shown = if s.lay.on() { s.laid } else { s.art }
-        s.board.update(shown, s.cfg.flow, settled, Look { line: s.line, pal: s.inks(), grown: s.grown, clock: s.clock }, if s.repaint { .All } else if s.line is .Liquid { .Shimmer } else { .Still }, s.rite.fire)
+        s.board.update(shown, s.cfg.flow, settled, Look { line: s.line, pal: s.inks(), grown: s.grown, clock: s.clock }, s.repaint, s.rite.fire)
         s.repaint = false
         return
     }
@@ -335,7 +335,7 @@ pub fn State.picture(mut s: State, vp: ui.Size, z: u64) needs { std.tasks.Tasks 
         .Charged => { look.charge = ramp(t, 0.0, 1.2); look.breath = 0.012 * std.f32.sin(s.clock * 1.7) * ramp(t, 0.0, 1.0) }
         _ => look.front = s.rite.fire.front()
     }
-    s.board.update(s.rite.art, s.rite.flow, s.rite.art.bounds.len(), look, .All, s.rite.fire)
+    s.board.update(s.rite.art, s.rite.flow, s.rite.art.bounds.len(), look, true, s.rite.fire)
     // The fire needs the poured body for fuel, so it is lit once there is one.
     if phase is .Burn && s.rite.fire.fuel.is_empty() { s.rite.fire = Fire.light(s.board.fuel()) }
     s.repaint = false
@@ -351,7 +351,7 @@ priv fn State.picture_tiles(mut s: State, z: u64) needs { std.tasks.Tasks } {
     for i in 0..s.tiles.len() {
         s.tiles[i].aim(View { x: 29.0, y: 30.0, k: 25.0, w: 58.0, h: 72.0, z })
         let (ink, back) = tile_inks(pal, i == on)
-        s.tiles[i].update(s.thumbs[i], 0.35, s.thumbs[i].bounds.len(), Look { line: .Solid, pal: Palette { ink, bg: back, ..pal } }, .All, s.rite.fire)
+        s.tiles[i].update(s.thumbs[i], 0.35, s.thumbs[i].bounds.len(), Look { line: .Solid, pal: Palette { ink, bg: back, sheen: 0.0, ..pal } }, true, s.rite.fire)
     }
 }
 
@@ -374,17 +374,17 @@ priv fn State.picture_samples(mut s: State, vp: ui.Size, z: u64) needs { std.tas
     let key = 1 + z + 10 * (pal.bg.r * 1000.0).to_u64() + 100000 * (pal.ink.b * 1000.0).to_u64()
     if key != s.sampled {
         s.title.aim(View { x: FIELD_W * 0.5, y: 50.0, k: 74.0, w: FIELD_W, h: TITLE_H, z })
-        s.title.update(s.name, 0.35, s.name.bounds.len(), Look { line: .Solid, pal: Palette { bg: pal.panel, ..pal } }, .All, s.rite.fire)
+        s.title.update(s.name, 0.35, s.name.bounds.len(), Look { line: .Solid, pal: Palette { bg: pal.panel, sheen: 0.0, ..pal } }, true, s.rite.fire)
         for i in 0..SAMPLES { s.samples[i].stale = true } }
     s.sampled = key
     for i in 0..SAMPLES {
         if !s.samples[i].stale { continue }
         let line = s.samples[i].line
-        let own = if i > AT_SKIN && i < AT_MIRROR { SKINS[i - AT_SKIN].palette() } else if i == AT_SKIN { skin_palette(s.tone) } else { Palette { bg: pal.panel, ..pal } }
+        let own = if i > AT_SKIN && i < AT_MIRROR { SKINS[i - AT_SKIN].palette() } else if i == AT_SKIN { skin_palette(s.tone) } else { Palette { bg: pal.panel, sheen: 0.0, ..pal } }
         let flow: f32 = if i >= AT_GROW && i < AT_LINE { s.cfg.flow } else { 0.4 }
         let (w, h, k) = (s.samples[i].w, s.samples[i].h, s.samples[i].k)
         s.pics[i].aim(View { x: w * 0.5, y: h * 0.5, k, w, h, z })
-        s.pics[i].update(s.samples[i].art, flow, s.samples[i].art.bounds.len(), Look { line, pal: own, clock: 0.6 }, .All, s.rite.fire)
+        s.pics[i].update(s.samples[i].art, flow, s.samples[i].art.bounds.len(), Look { line, pal: own }, true, s.rite.fire)
         s.samples[i].stale = false
     }
 }

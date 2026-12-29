@@ -98,7 +98,7 @@ pub fn to_svg(d: Design, flow: f32, line: Line, pal: Palette) -> str {
             push_num(mut out, body.row * SCALE * 1.25)
             out.push("\" d=\"")
             for s in body.spans {
-                if shade_of(s, 0.0) != i { continue }
+                if shade_of(s) != i { continue }
                 out.push("M")
                 push_pt(mut out, scaled(P { x: s.x0, y: s.y }))
                 out.push("H")

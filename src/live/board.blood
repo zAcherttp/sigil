@@ -43,6 +43,8 @@ struct Tile {
     paint: bool = false
     /// Nothing of the body reaches this tile.
     bare: bool = true
+    /// The ground this was last painted on. Changing it repaints even a tile with nothing on it.
+    ground: u64 = 0
     /// The pixels changed since they were last sent to the screen.
     sent: bool = true
     list: Vec<u32> = []
@@ -75,8 +77,6 @@ pub struct Board {
     tw: u64 = 0
     th: u64 = 0
     times: Vec<f32> = []
-    /// Counts updates, to take turns painting tiles where only the metal's shimmer moved.
-    turn: u64 = 0
     /// Tiles poured and painted by the last update, for measuring.
     poured: u64 = 0
     painted: u64 = 0
@@ -151,14 +151,9 @@ pub fn Board.aim(mut b: Board, v: View) {
     b.timed = false
 }
 
-/// How much of the picture changes between two updates: nothing but what was drawn, the slow shimmer
-/// of metal, or all of it.
-@derive(Copy, Eq)
-pub enum Moving { Still, Shimmer, All }
-
-/// Brings the picture up to `d` as seen by `look`. `moving` says how the look changed since
-/// last time. The first `settled` blades are not part of a stroke in hand.
-pub fn Board.update(mut b: Board, d: Design, flow: f32, settled: u64, look: Look, moving: Moving, fire: Fire) needs { std.tasks.Tasks } {
+/// Brings the picture up to `d` as seen by `look`. `all` says the look changed since last
+/// time. The first `settled` blades are not part of a stroke in hand.
+pub fn Board.update(mut b: Board, d: Design, flow: f32, settled: u64, look: Look, all: bool, fire: Fire) needs { std.tasks.Tasks } {
     let v = b.view
     b.poured = 0
     b.painted = 0
@@ -180,15 +175,13 @@ pub fn Board.update(mut b: Board, d: Design, flow: f32, settled: u64, look: Look
     }
     if wants_time && !b.timed { b.run_ink() }
     let hot = look.front >= 0.0
-    b.turn += 1
+    let ground = mix(pack(look.pal.bg).to_u64(), b.under_key) | 1u64
     for i in 0..b.tiles.len() {
         let t = b.tiles[i]
         if t.pour { b.poured += 1 }
-        // Shimmer is too slow to see at half the rate, so tiles take turns.
-        let due = match moving { .Still => false, .Shimmer => (t.x + t.y + b.turn) % 2 == 0, .All => true }
-        let go = t.pour || (due && (!t.bare || b.under_key != 0)) || (hot && fire.reaches(v, t.x, t.y))
+        let go = t.pour || t.ground != ground || (all && !t.bare) || (hot && fire.reaches(v, t.x, t.y))
         b.tiles[i].paint = go
-        if go { b.painted += 1 }
+        if go { b.painted += 1; b.tiles[i].ground = ground }
     }
     if b.painted > 0 {
         let ink = Inkwell.fill(look)
@@ -443,22 +436,30 @@ priv fn melt(mut d: Vec<f32>, mut own: Vec<f32>, box: Reach, k: f32) {
     }
 }
 
-/// How far the metal tips toward the foot of the page, from a rounded and blurred bead.
+/// How far the metal faces away from the light, which hangs above and to the left. Its height is a
+/// tight bead at the edge on top of a broad swell, so thin blades gleam and thick flesh still looks
+/// round.
 priv fn Tile.slope(mut t: Tile, k: f32) {
     let lo = std.simd.f32x8.splat(0.0)
     let hi = std.simd.f32x8.splat(1.0)
-    // ramp(-d, -0.004k, 0.024k), eight cells at a time.
-    let gain = std.simd.f32x8.splat(-1.0 / (0.028 * k))
-    let lift = std.simd.f32x8.splat(0.004 / 0.028)
+    let near = std.simd.f32x8.splat(-1.0 / (0.028 * k))
+    let near_up = std.simd.f32x8.splat(0.004 / 0.028)
+    let wide = std.simd.f32x8.splat(-1.0 / (0.080 * k))
+    let wide_up = std.simd.f32x8.splat(0.004 / 0.080)
     let three = std.simd.f32x8.splat(3.0)
     let two = std.simd.f32x8.splat(2.0)
+    let part = std.simd.f32x8.splat(BEAD)
+    let rest = std.simd.f32x8.splat(SWELL)
     let c: u64 = 0
     {
         let d: [f32] = t.d.view_of()
         let to: [f32] = t.lean.items.slice_mut(0, AREA)
         while c < AREA {
-            let s = std.simd.f32x8.min(std.simd.f32x8.max(std.simd.f32x8.fma(std.simd.f32x8.load_slice(d, c), gain, lift), lo), hi)
-            std.simd.f32x8.store_slice(std.simd.f32x8.mul(std.simd.f32x8.mul(s, s), std.simd.f32x8.sub(three, std.simd.f32x8.mul(two, s))), mut to, c)
+            let e = std.simd.f32x8.load_slice(d, c)
+            let s = std.simd.f32x8.min(std.simd.f32x8.max(std.simd.f32x8.fma(e, near, near_up), lo), hi)
+            let w = std.simd.f32x8.min(std.simd.f32x8.max(std.simd.f32x8.fma(e, wide, wide_up), lo), hi)
+            let bead = std.simd.f32x8.mul(std.simd.f32x8.mul(s, s), std.simd.f32x8.sub(three, std.simd.f32x8.mul(two, s)))
+            std.simd.f32x8.store_slice(std.simd.f32x8.fma(bead, part, std.simd.f32x8.mul(w, rest)), mut to, c)
             c += 8
         }
     }
@@ -482,11 +483,14 @@ priv fn Tile.slope(mut t: Tile, k: f32) {
     {
         let a: [f32] = t.lean.view_of()
         let to: [f32] = t.tmp.items.slice_mut(0, AREA)
-        let steep = std.simd.f32x8.splat(0.0085 * k)
+        let steep = std.simd.f32x8.splat(0.0085 * k * LIGHT_Y)
+        let side = std.simd.f32x8.splat(0.0085 * k * LIGHT_X)
         let down = std.simd.f32x8.splat(-1.0)
         let q = SIDE
         while q + SIDE + 8 <= AREA {
-            let e = std.simd.f32x8.mul(std.simd.f32x8.sub(std.simd.f32x8.load_slice(a, q - SIDE), std.simd.f32x8.load_slice(a, q + SIDE)), steep)
+            let fall = std.simd.f32x8.sub(std.simd.f32x8.load_slice(a, q - SIDE), std.simd.f32x8.load_slice(a, q + SIDE))
+            let across = std.simd.f32x8.sub(std.simd.f32x8.load_slice(a, q - 1), std.simd.f32x8.load_slice(a, q + 1))
+            let e = std.simd.f32x8.fma(fall, steep, std.simd.f32x8.mul(across, side))
             std.simd.f32x8.store_slice(std.simd.f32x8.min(std.simd.f32x8.max(e, down), hi), mut to, q)
             q += 8
         }
@@ -551,7 +555,7 @@ priv fn Inkwell.fill(look: Look) -> Inkwell {
         m[i] = blend(steps[a], steps[a + 1], f - a.to_f32())
         if look.front >= 0.0 { h[i] = pack(glow(i.to_f32() / 255.0)) }
     }
-    Inkwell { gain, bg, ink, hot: pack(pal.hot), rim: if pal.light { ink } else { steps[13] }, char: 4278650900u32, edge: e, metal: m, heat: h }
+    Inkwell { gain, bg, ink, hot: pack(pal.hot), rim: if pal.light && pal.sheen < 0.3 { ink } else { steps[13] }, char: 4278650900u32, edge: e, metal: m, heat: h }
 }
 
 /// `f` of the way from pixel `a` to pixel `b`, two channels at a time.
@@ -589,22 +593,13 @@ priv fn Tile.shade(mut t: Tile, v: View, look: Look, ink: Inkwell, times: [f32],
     let plain = look.line is .Solid && !timed && look.breath == 0.0
     let left = (t.x * CELLS).to_f32()
     let top = (t.y * CELLS).to_f32()
-    let clock = look.clock
-    let beat = clock * 0.42
+    let beat = look.clock * 0.42
     let pulse = (beat - std.f32.floor(beat)) * 1.7 - 0.3
     let page = std.mem.replace(mut t.px, [])
     let out: [u8] = page.items.slice_mut(0, page.len())
-    // Reflection and sway at every block corner, shared by the blocks around it.
+    // The reflection's slow swell at every block corner, shared by the blocks around it.
     let wave: [f32; 1089] = [0.0; 1089]
-    let driftx: [f32; 33] = [0.0; 33]
     if liquid && !t.bare {
-        let bend: [f32; 33] = [0.0; 33]
-        for i in 0..33u64 {
-            let ux = (left + (i * 4).to_f32() - v.x) / v.k
-            let uy = (top + (i * 4).to_f32() - v.y) / v.k
-            bend[i] = 1.7 * std.f32.sin(ux * 5.0 + clock * 0.7)
-            driftx[i] = 0.0 - v.k * (0.0042 * std.f32.sin(uy * 13.0 + clock * 1.6) + 0.0022 * std.f32.sin(uy * 29.0 - clock * 2.3))
-        }
         for j in 0..33u64 {
             // Rows far from the body are never read.
             let near = false
@@ -613,7 +608,7 @@ priv fn Tile.shade(mut t: Tile, v: View, look: Look, ink: Inkwell, times: [f32],
             let uy = (top + (j * 4).to_f32() - v.y) / v.k
             for i in 0..33u64 {
                 let ux = (left + (i * 4).to_f32() - v.x) / v.k
-                wave[j * 33 + i] = 0.24 * std.f32.sin(uy * 8.5 - clock * 1.9 + bend[i]) + 0.15 * std.f32.sin(ux * 11.0 + uy * 4.0 + clock * 1.3)
+                wave[j * 33 + i] = swell(ux, uy)
             }
         }
     }
@@ -638,7 +633,7 @@ priv fn Tile.shade(mut t: Tile, v: View, look: Look, ink: Inkwell, times: [f32],
             continue
         }
         if quiet && z == 2 {
-            t.gleam(mut out, at, wide, bi, bj, ink, wave[bj * 33 + bi], wave[bj * 33 + bi + 1], wave[bj * 33 + 33 + bi], wave[bj * 33 + 34 + bi], driftx[bj], driftx[bj + 1], t.hi[b] >= -3.6)
+            t.gleam(mut out, at, wide, bi, bj, ink, wave[bj * 33 + bi], wave[bj * 33 + bi + 1], wave[bj * 33 + 33 + bi], wave[bj * 33 + 34 + bi], t.hi[b] >= -3.6)
             continue
         }
         // Slow things are worked out at the block's corners and slid between them.
@@ -655,7 +650,6 @@ priv fn Tile.shade(mut t: Tile, v: View, look: Look, ink: Inkwell, times: [f32],
                 let gx = bi + q % 2
                 let gy = bj + q / 2
                 s[q] = wave[gy * 33 + gx]
-                mx[q] = driftx[gy]
             }
             mx[q] -= (x - v.x) * look.breath
             my[q] -= (y - v.y) * look.breath
@@ -806,17 +800,17 @@ priv fn Tile.brim(t: Tile, mut out: [u8], at: u64, wide: u64, bi: u64, bj: u64, 
 /// Paints a block of finished metal, with nothing growing or burning: `rim` when the edge runs through
 /// it, otherwise the reflection is all there is.
 @inline
-priv fn Tile.gleam(t: Tile, mut out: [u8], at: u64, wide: u64, bi: u64, bj: u64, ink: Inkwell, s0: f32, s1: f32, s2: f32, s3: f32, m0: f32, m1: f32, rim: bool) {
+priv fn Tile.gleam(t: Tile, mut out: [u8], at: u64, wide: u64, bi: u64, bj: u64, ink: Inkwell, s0: f32, s1: f32, s2: f32, s3: f32, rim: bool) {
     let g: [f32] = t.lean.view_of()
     let field: [f32] = t.d.view_of()
     let even = std.simd.f32x4.from_array([0.5, 2.5, 4.5, 6.5])
     let odd = std.simd.f32x4.from_array([1.5, 3.5, 5.5, 7.5])
     let scale = std.simd.f32x4.splat(127.5)
+    let c = Comb.at((bi * 4 + PAD).to_f32())
     for py in 0..8u64 {
         let y = py.to_f32() * 0.5 + 0.25
         let j = y.to_u64()
         let row = (bj * 4 + PAD + j) * SIDE
-        let c = Comb.at((bi * 4 + PAD).to_f32() + lerp(m0, m1, y * 0.25))
         let (a, b) = comb_read(g, row, y - j.to_f32(), c)
         let left = lerp(s0, s2, y * 0.25)
         let rise = std.simd.f32x4.splat((lerp(s1, s3, y * 0.25) - left) * 0.125)
