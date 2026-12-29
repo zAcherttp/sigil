@@ -1,19 +1,12 @@
 /// `sigil` opens the forge. `sigil --svg out.svg` cuts one without a window.
 namespace sigil
 
-/// Asks the system to run the calling thread ahead of background work.
-shareable extern service Pace {
-    fn set(class: u32, relative: i32) -> i32 = "pthread_set_qos_class_self_np"
-}
-/// macOS's class for threads a hand is waiting on.
-const USER_INTERACTIVE: u32 = 33u32
-
 /// Puts this thread and every worker in the class for live interaction, so builds and renders
 /// elsewhere on the machine do not make the pen lag.
 priv fn hurry() needs { Pace, std.tasks.Tasks } {
-    let _ = Pace.set(USER_INTERACTIVE, 0)
+    let _ = Pace.hurry()
     std.tasks.parallel_for(std.tasks.Tasks.width()) { _ =>
-        let _ = Pace.set(USER_INTERACTIVE, 0)
+        let _ = Pace.hurry()
         // Long enough that every worker has to take one of these.
         let until = std.perf.now_ns() + 2000000
         while std.perf.now_ns() < until {}
@@ -123,7 +116,7 @@ priv fn opened(o: Opts) -> State {
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, ui.desktop.Host.Live, Pace, Mac } {
+    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, ui.desktop.Host.Live, Pace, Os } {
         hurry()
         let o = read_opts(std.os.args())
         if o.at == "bench" { std.sys.Stdio.eprintln(bench_drawing(4, [o.line])); return 0u8 }
@@ -148,19 +141,19 @@ pub fn main() -> u8 {
             let cols: u64 = if ways.len() == 2 { 2 } else { 3 }
             let tall = WALL / cols.to_u32() * (ways.len() / cols).to_u32()
             let path = std.bytes.of_str(o.svg)
-            if Mac.clip_begin(path.view_of(), WALL, tall, CLIP_FPS) != 0i32 { std.sys.Stdio.eprintln("Could not write ${o.svg}"); return 1u8 }
+            if Os.clip_begin(path.view_of(), WALL, tall, CLIP_FPS) != 0i32 { std.sys.Stdio.eprintln("Could not write ${o.svg}"); return 1u8 }
             let w = Wall.new(ways, cols)
             let fire = Fire {}
-            while w.at < w.total { let px = w.step(fire); if Mac.clip_frame(px.view_of()) != 0i32 { return 1u8 } }
-            return if Mac.clip_end() == 0i32 { 0u8 } else { 1u8 }
+            while w.at < w.total { let px = w.step(fire); if Os.clip_frame(px.view_of()) != 0i32 { return 1u8 } }
+            return if Os.clip_end() == 0i32 { 0u8 } else { 1u8 }
         }
         if o.at == "demo" {
             let path = std.bytes.of_str(o.svg)
-            if Mac.clip_begin(path.view_of(), CLIP_W, CLIP_H, CLIP_FPS) != 0i32 { std.sys.Stdio.eprintln("Could not write ${o.svg}"); return 1u8 }
+            if Os.clip_begin(path.view_of(), CLIP_W, CLIP_H, CLIP_FPS) != 0i32 { std.sys.Stdio.eprintln("Could not write ${o.svg}"); return 1u8 }
             let d = Demo.new()
             let fire = Fire {}
-            while d.at < d.total { let px = d.step(fire); if Mac.clip_frame(px.view_of()) != 0i32 { return 1u8 } }
-            return if Mac.clip_end() == 0i32 { 0u8 } else { 1u8 }
+            while d.at < d.total { let px = d.step(fire); if Os.clip_frame(px.view_of()) != 0i32 { return 1u8 } }
+            return if Os.clip_end() == 0i32 { 0u8 } else { 1u8 }
         }
         if o.at == "check" {
             // Prints what the tattoo check finds before and after a fix.
@@ -189,8 +182,8 @@ pub fn main() -> u8 {
         let sh = ui.Window.open(1180.0, 870.0, "Sigil", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
         if !sh.is_open() { return 2u8 }
         defer sh.close()
-        // A blackletter face for the title and the wheel, where the Mac has one.
-        if !sh.font(ui.FACE_USER, "Luminari", 0u8) { let _ = sh.font(ui.FACE_USER, "Baskerville", 0u8) }
+        // An inscriptional face for the title: the first of these the system has.
+        for face in ["Luminari", "Baskerville", "Old English Text MT", "Palatino Linotype"] { if sh.font(ui.FACE_USER, face, 0u8) { break } }
         let scene = ui.Scene.new<Msg>(1180.0, 870.0)
         let s = opened(o)
         // Offscreen renders show the tool as it ships.
@@ -220,6 +213,8 @@ pub fn main() -> u8 {
 
 /// Where drawn thorns are kept between launches, if there is a home for them.
 priv fn thorns_path() -> Option<str> needs { std.sys.Env } {
+    let roaming = std.sys.Env.var("APPDATA") ?? ""
+    if !roaming.is_empty() { return .Some("$roaming/Sigil") }
     let home = std.sys.Env.var("HOME") ?? ""
     if home.is_empty() { .None } else { .Some("$home/Library/Application Support/Sigil") }
 }
@@ -238,7 +233,7 @@ priv fn ask_path(mut s: State, name: str, ext: str) -> Option<str> needs { ui.de
 }
 
 /// Does what a button asked of the world outside the window.
-priv fn errand(mut s: State, stage: ui.Size) needs { ui.desktop.Host, Mac, std.sys.Env, std.sys.Fs } {
+priv fn errand(mut s: State, stage: ui.Size) needs { ui.desktop.Host, Os, std.sys.Env, std.sys.Fs } {
     let what = s.ask
     s.ask = .Nothing
     let name = s.file_name()
@@ -248,7 +243,7 @@ priv fn errand(mut s: State, stage: ui.Size) needs { ui.desktop.Host, Mac, std.s
         .Stencil => if ask_path(mut s, "$name-stencil", "pdf") is .Some(p) { s.save_stencil(p); reveal(p) }
         .Picture => if ask_path(mut s, name, "png") is .Some(p) {
             let (px, w, h) = s.board.page()
-            if Mac.png_save(std.bytes.of_str(p).view_of(), px.view_of(), w.to_u32(), h.to_u32()) == 0i32 { s.say("Saved $p"); reveal(p) } else { s.say("Could not write to $p") }
+            if Os.png_save(std.bytes.of_str(p).view_of(), px.view_of(), w.to_u32(), h.to_u32()) == 0i32 { s.say("Saved $p"); reveal(p) } else { s.say("Could not write to $p") }
         }
         .Clip => if s.reel is .None { if ask_path(mut s, name, "mp4") is .Some(p) { start_clip(mut s, p) } }
         .Photo => {
@@ -267,16 +262,16 @@ priv fn errand(mut s: State, stage: ui.Size) needs { ui.desktop.Host, Mac, std.s
     }
 }
 
-/// Shows a saved file in Finder. The file is safe whether or not this works.
+/// Shows a saved file in its folder. The file is safe whether or not this works.
 priv fn reveal(path: str) needs { ui.desktop.Host } { try { ui.desktop.reveal_file(path)? } catch { _ => {} } }
 
-priv fn start_clip(mut s: State, path: str) needs { Mac } {
-    if Mac.clip_begin(std.bytes.of_str(path).view_of(), CLIP_W, CLIP_H, CLIP_FPS) != 0i32 { s.say("Could not write to $path"); return }
+priv fn start_clip(mut s: State, path: str) needs { Os } {
+    if Os.clip_begin(std.bytes.of_str(path).view_of(), CLIP_W, CLIP_H, CLIP_FPS) != 0i32 { s.say("Could not write to $path"); return }
     s.film(path)
 }
 
 /// Films for a few milliseconds, then lets the window breathe. Returns the clip's path once done.
-priv fn State.roll(mut s: State, for_ns: u64) -> Option<str> needs { Mac, std.tasks.Tasks } {
+priv fn State.roll(mut s: State, for_ns: u64) -> Option<str> needs { Os, std.tasks.Tasks } {
     let until = std.perf.now_ns() + for_ns
     let .Some(r) = move std.mem.replace(mut s.reel, .None) else { return .None }
     let bg = s.palette().bg
@@ -284,17 +279,17 @@ priv fn State.roll(mut s: State, for_ns: u64) -> Option<str> needs { Mac, std.ta
     while r.at < r.total && std.perf.now_ns() < until {
         r.step(s.photo, bg, s.rite.fire)
         let (px, _, _) = r.board.page()
-        if Mac.clip_frame(px.view_of()) != 0i32 { ok = false; break }
+        if Os.clip_frame(px.view_of()) != 0i32 { ok = false; break }
     }
     if ok && r.at < r.total { s.reel = .Some(move r); return .None }
-    if Mac.clip_end() != 0i32 { ok = false }
+    if Os.clip_end() != 0i32 { ok = false }
     s.say(if ok { "Saved ${r.path}" } else { "The clip could not be saved" })
     if ok { .Some(r.path.clone()) } else { .None }
 }
 
 /// The frame loop. Events are taken in as they come but only change what is asked for; the art is
 /// worked on, sent and shown at most once per screen refresh, and not at all when nothing moves.
-priv fn run(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State, o: Opts) needs { ui.WindowHost, ui.desktop.Host, Mac, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+priv fn run(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State, o: Opts) needs { ui.WindowHost, ui.desktop.Host, Os, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let text = ui.OutlineText {}
     let last = std.perf.now_ns()

@@ -3,8 +3,12 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 #import <ImageIO/ImageIO.h>
+#include <pthread/qos.h>
 #include <stdint.h>
 #include <string.h>
+
+// Puts the calling thread in the class for work a hand is waiting on.
+int32_t sigil_hurry(void) { return pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0); }
 
 static NSURL *url_of(const uint8_t *path, uint64_t len) {
     NSString *s = [[NSString alloc] initWithBytes:path length:(NSUInteger)len encoding:NSUTF8StringEncoding];

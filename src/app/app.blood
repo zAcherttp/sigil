@@ -1141,7 +1141,7 @@ priv fn tattoo_tab(s: State, mut v: ui.View<Msg>, pal: Palette, theme: ui.tokens
         v.row("photo", ui.Box {}) { mut v => act(mut v, pal, "open", "Choose your photo", false, .Want(.Photo)) }
         v.row("demo", ui.Box {}) { mut v => act(mut v, pal, "demo", "Use the demo arm", false, .Want(.Demo)) }
         let hint = v.style(ui.Style { color: .Some(pal.soft), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-        v.text_box("private", "Your photo stays on this Mac. The demo arm is drawn, in the skin tone picked under Style.", .Fill, .Hug, hint)
+        v.text_box("private", "Your photo stays on this computer. The demo arm is drawn, in the skin tone picked under Style.", .Fill, .Hug, hint)
     } else {
         v.row("hands", ui.Box { gap: 8.0 }) { mut v =>
             act(mut v, pal, "line", "Draw the muscle", s.hand is .Line, .PickHand(.Line))

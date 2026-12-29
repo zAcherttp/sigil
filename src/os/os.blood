@@ -1,11 +1,16 @@
-/// The things macOS does for us; see `src/mac/sigil_mac.m`.
+/// The things the system does for us: `sigil_mac.m` on macOS, `sigil_win.c` on Windows.
 namespace sigil
 
-pub extern service Mac {
+pub extern service Os {
     fn photo_open(path: [u8], most: u32, mut w: u32, mut h: u32) -> i32 = "sigil_photo_open"
     fn photo_take(mut out: [u8]) -> i32 = "sigil_photo_take"
     fn png_save(path: [u8], px: [u8], w: u32, h: u32) -> i32 = "sigil_png_save"
     fn clip_begin(path: [u8], w: u32, h: u32, fps: u32) -> i32 = "sigil_clip_begin"
     fn clip_frame(px: [u8]) -> i32 = "sigil_clip_frame"
     fn clip_end() -> i32 = "sigil_clip_end"
+}
+
+/// Asks the system to run the calling thread ahead of background work.
+pub shareable extern service Pace {
+    fn hurry() -> i32 = "sigil_hurry"
 }

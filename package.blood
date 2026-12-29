@@ -3,13 +3,18 @@ Package {
     src: "."
     entry: "sigil.main"
     toolchain: "0.0.26"
-    // The priority a drawing app is meant to have (`Pace`), and photos, pictures and movies (`Mac`).
+    // The priority a drawing app is meant to have (`Pace`), and photos, pictures and movies (`Os`).
     ffi: Ffi {
-        symbols: ["pthread_set_qos_class_self_np", "sigil_*"]
+        symbols: ["sigil_*"]
         macos: Link {
-            c_sources: ["src/mac/sigil_mac.m"]
+            c_sources: ["src/os/sigil_mac.m"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
             frameworks: ["AVFoundation", "CoreGraphics", "CoreMedia", "CoreVideo", "Foundation", "ImageIO"]
+        }
+        windows: Link {
+            c_sources: ["src/os/sigil_win.c"]
+            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS", "-Wall", "-Wextra"]
+            libs: ["ole32", "windowscodecs", "mfuuid"]
         }
     }
     deps: [

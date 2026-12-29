@@ -1,0 +1,100 @@
+# Builds and tests Sigil on Windows. A `v*` tag also puts sigil.exe on the release of that name.
+name: Windows
+
+on:
+  push:
+    branches: [main, windows]
+    tags: ["v*"]
+    paths: ["src/**", "tests/**", "package.*", ".github/workflows/windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  BLOOD: 0.0.26
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Blood
+        run: |
+          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD/tools/install/install.ps1" -OutFile "$env:RUNNER_TEMP\install.ps1"
+          & "$env:RUNNER_TEMP\install.ps1" -Version $env:BLOOD
+          "$env:LOCALAPPDATA\Programs\Blood\bin" | Out-File $env:GITHUB_PATH -Append
+
+      - name: Compiler and Windows SDK
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          foreach ($v in "INCLUDE", "LIB", "LIBPATH", "WindowsSdkDir", "WindowsSDKVersion", "VCToolsInstallDir") {
+            "$v=$([Environment]::GetEnvironmentVariable($v))" | Out-File $env:GITHUB_ENV -Append
+          }
+          clang --version
+
+      - name: Build
+        run: |
+          # The C runtime goes inside, so a PC without the Visual C++ package can run the file.
+          $env:LINK = "/NODEFAULTLIB:msvcrt /NODEFAULTLIB:vcruntime /NODEFAULTLIB:libucrt libcmt.lib libvcruntime.lib ucrt.lib"
+          blood build --release -o sigil.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $dump = Get-ChildItem "$env:VCToolsInstallDir\bin\Hostx64\x64\dumpbin.exe"
+          $needs = & $dump /dependents sigil.exe | Select-String "\.dll"
+          $needs
+          if ($needs -match "VCRUNTIME|MSVCP") { throw "sigil.exe still needs the Visual C++ package" }
+          (Get-Item sigil.exe).Length
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: sigil, path: sigil.exe, if-no-files-found: ignore }
+
+      - name: Test
+        if: always()
+        run: blood test --release
+
+      - name: Try it
+        if: always()
+        run: |
+          New-Item -ItemType Directory -Force shots | Out-Null
+          ./sigil.exe --headless-render shots\app.png --frames 16
+          "app $LASTEXITCODE"
+          ./sigil.exe --tab tattoo --photo docs\app.png --headless-render shots\photo.png --frames 16
+          "photo $LASTEXITCODE"
+          ./sigil.exe --at ask --word "be free" --headless-render shots\ask.png --frames 16
+          ./sigil.exe --at clip --form tendril --svg shots\clip.mp4
+          "clip $LASTEXITCODE"
+          ./sigil.exe --word "be free" --line liquid --svg shots\out.svg
+          "svg $LASTEXITCODE"
+          ./sigil.exe --at bench-crack
+          # A real window: it must still be up after five seconds, and leave when asked.
+          $p = Start-Process ./sigil.exe -PassThru
+          Start-Sleep 5
+          if ($p.HasExited) { throw "The window closed by itself ($($p.ExitCode))" }
+          $p.Refresh(); "window: $($p.MainWindowTitle)"
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size)
+          $i.Save("$PWD\shots\screen.png")
+          $null = $p.CloseMainWindow()
+          if (-not $p.WaitForExit(5000)) { throw "The window would not close" }
+          "closed $($p.ExitCode)"
+          foreach ($f in "app.png", "photo.png", "ask.png", "clip.mp4", "out.svg") { if (-not (Test-Path "shots\$f")) { throw "No $f" } }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots, path: shots, if-no-files-found: ignore }
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME sigil.exe --title "Sigil $env:GITHUB_REF_NAME" --notes "For Windows 10 and 11. The command to run it is in the README."

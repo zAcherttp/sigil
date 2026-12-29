@@ -1,4 +1,4 @@
-/// Your own photo behind the art. It never leaves this Mac: it is read, shown, and forgotten when the
+/// Your own photo behind the art. It never leaves this computer: it is read, shown, and forgotten when the
 /// window closes.
 namespace sigil
 
@@ -17,16 +17,16 @@ pub struct Photo {
 pub fn Photo.here(p: Photo) -> bool { !p.px.is_empty() }
 
 /// Reads the photo at `path`.
-pub fn read_photo(path: str) -> Option<Photo> needs { Mac } {
+pub fn read_photo(path: str) -> Option<Photo> needs { Os } {
     let w: u32 = 0u32
     let h: u32 = 0u32
-    if Mac.photo_open(std.bytes.of_str(path).view_of(), 2600u32, mut w, mut h) != 0i32 { return .None }
+    if Os.photo_open(std.bytes.of_str(path).view_of(), 2600u32, mut w, mut h) != 0i32 { return .None }
     let n = w.to_u64() * h.to_u64() * 4
     if n == 0 { return .None }
     let raw = Vec.filled<u8>(n, 0u8)
     {
         let to: [u8] = raw.items.slice_mut(0, n)
-        if Mac.photo_take(mut to) != 0i32 { return .None }
+        if Os.photo_take(mut to) != 0i32 { return .None }
     }
     .Some(Photo { px: move raw, w: w.to_u64(), h: h.to_u64() })
 }
