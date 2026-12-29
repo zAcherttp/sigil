@@ -3,7 +3,7 @@ name: Windows
 
 on:
   push:
-    branches: [main, windows]
+    branches: [main]
     tags: ["v*"]
     paths: ["src/**", "tests/**", "package.*", ".github/workflows/windows.yml"]
   workflow_dispatch:
@@ -98,3 +98,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create $env:GITHUB_REF_NAME sigil.exe --title "Sigil $env:GITHUB_REF_NAME" --notes "For Windows 10 and 11. The command to run it is in the README."
+
+      - name: Run the README's command
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: powershell
+        run: |
+          $line = (Select-String -Path README.md -Pattern "^irm ").Line
+          $p = Start-Process powershell -ArgumentList "-NoProfile", "-Command", $line -PassThru
+          Start-Sleep 25
+          $app = Get-Process sigil
+          "window: $($app.MainWindowTitle)"
+          $null = $app.CloseMainWindow()
+          if (-not $p.WaitForExit(5000)) { throw "The command did not end with the window" }

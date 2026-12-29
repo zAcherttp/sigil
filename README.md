@@ -1,6 +1,6 @@
 <h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/wordmark-dark.svg"><img alt="Sigil" src="docs/wordmark-light.svg" width="520"></picture></h1>
 
-A cyber-sigilism tattoo generator you can draw with: a native Mac app written in [Blood](https://github.com/anomalyco/blood) with its `ui` library. Whatever you make is fused into one body with one smooth outline.
+A cyber-sigilism tattoo generator you can draw with: a native app for Mac and Windows, written in [Blood](https://github.com/anomalyco/blood) with its `ui` library. Whatever you make is fused into one body with one smooth outline.
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/wing-dark.svg"><img alt="An angel wing" src="docs/wing-light.svg" width="680"></picture></p>
 
@@ -23,13 +23,24 @@ There is no image model in it: no training data and no prompts. You draw one sma
 
 Every drawing on this page, the title included, was made by the app.
 
-You need a Mac and [Blood](https://github.com/anomalyco/blood) 0.0.26.
+## Run it
+
+Close the window, or press Ctrl+C, to stop it. Nothing is installed.
+
+**Windows 10 or 11**, in PowerShell:
+
+```powershell
+irm https://github.com/zAcherttp/sigil/releases/latest/download/sigil.exe -OutFile $env:TEMP\sigil.exe; & $env:TEMP\sigil.exe
+```
+
+**Mac**, with [Blood](https://github.com/anomalyco/blood) 0.0.26:
 
 ```sh
-export PATH="$HOME/.blood/bin:$PATH"
-blood run        # open the forge
-blood test --release
+git clone https://github.com/zAcherttp/sigil && cd sigil
+~/.blood/bin/blood run --release
 ```
+
+`blood test --release` runs the tests. Building on Windows takes more setup: [the workflow](.github/workflows/windows.yml) that makes `sigil.exe` has every step.
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/divider-dark.svg"><img alt="" src="docs/divider-light.svg" width="760"></picture></p>
 
@@ -82,7 +93,7 @@ The limits start at 0.5 mm lines and 1 mm gaps. Those are only starting points: 
 |---|---|
 | R / M / P | break the bones into a new design / a new version of this one / replay the growth |
 | B / Esc | enter / leave the ritual |
-| ⌘Z / ⌘S | undo / save an SVG |
+| ⌘Z / ⌘S (Ctrl on Windows) | undo / save an SVG |
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/divider-dark.svg"><img alt="" src="docs/divider-light.svg" width="760"></picture></p>
 
@@ -92,9 +103,9 @@ The limits start at 0.5 mm lines and 1 mm gaps. Those are only starting points: 
 |---|---|
 | `src/art` | the art itself: `geo` blades and symmetry, `forms`, `body` plans, `grow` tools and spines, `flesh` one closed contour, `check` the tattoo check, `lay` placing on a body, `own` drawn thorns, `letters` Roman capitals, `wordmark` |
 | `src/live` | what moves on screen: `board` the tiles, `ink` skins and metal, `crack` how one design breaks into the next, `photo`, `fire` |
-| `src/save` | files: `svg`, `stencil`, `reel`, `demo` the film above, and `mac` for the calls into macOS |
+| `src/save` | files: `svg`, `stencil`, `reel`, and `demo` the film above |
 | `src/app` | state and screens: `app`, `samples` on the buttons, `ritual` and `rite`, `main`, `bench` |
-| `src/mac` | the Objective-C those calls reach: photos, PNG and video |
+| `src/os` | what the system does for us, once for macOS and once for Windows: photos, PNG, video and file dialogs |
 | `tests`, `scripts`, `docs` | tests, offscreen renders, and the pictures on this page |
 
 ## Speed
@@ -103,7 +114,7 @@ The limits start at 0.5 mm lines and 1 mm gaps. Those are only starting points: 
 - The stage is cut into tiles (`src/live/board.blood`). A tile is poured again only when the blades that reach it change, and a stroke in hand is poured over a kept copy of everything before it.
 - A longer line only changes near its tip, so most of a stroke stays as it was.
 - Pixels are computed here and sent as textures, one per tile, so the interface stays small however dense the art is.
-- The app asks macOS for user-interactive priority, so other work on the machine does not make the pen lag.
+- The app asks the system for more priority, so other work on the machine does not make the pen lag.
 
 Measure it: `build/sigil --at bench --line liquid` (or `bench-long`), and `--trace on` for frame pacing in a real window.
 
