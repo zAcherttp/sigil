@@ -1,8 +1,10 @@
-// What the app asks of macOS: read a photo the right way up, write a PNG, and write a movie.
+// What the app asks of macOS: read a photo the right way up, write a PNG or a movie, and ask where files go.
 #import <AVFoundation/AVFoundation.h>
+#import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 #import <ImageIO/ImageIO.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <pthread/qos.h>
 #include <stdint.h>
 #include <string.h>
@@ -169,5 +171,52 @@ int32_t sigil_clip_end(void) {
         input = nil;
         feed = nil;
         return out;
+    }
+}
+
+// Runs a save or open panel for the kinds in `ends`, such as "png;jpg". Returns the path's length in
+// `out`, 0 when the hand thought better of it.
+static int32_t ask(NSSavePanel *panel, const uint8_t *ends, uint64_t ends_len, uint8_t *out, uint64_t cap) {
+    NSString *list = [[NSString alloc] initWithBytes:ends length:(NSUInteger)ends_len encoding:NSUTF8StringEncoding];
+    NSMutableArray<UTType *> *kinds = [NSMutableArray array];
+    for (NSString *end in [list componentsSeparatedByString:@";"]) {
+        UTType *kind = [UTType typeWithFilenameExtension:end];
+        if (kind) [kinds addObject:kind];
+    }
+    panel.allowedContentTypes = kinds;
+    if ([panel runModal] != NSModalResponseOK) return 0;
+    NSData *path = [panel.URL.path dataUsingEncoding:NSUTF8StringEncoding];
+    if (!path.length || path.length > cap) return -1;
+    memcpy(out, path.bytes, path.length);
+    return (int32_t)path.length;
+}
+
+int32_t sigil_ask_save(const uint8_t *name, uint64_t name_len, const uint8_t *end, uint64_t end_len, uint8_t *out, uint64_t cap) {
+    @autoreleasepool {
+        if (!NSApp) return -1;
+        NSSavePanel *panel = [NSSavePanel savePanel];
+        panel.canCreateDirectories = YES;
+        NSString *start = [[NSString alloc] initWithBytes:name length:(NSUInteger)name_len encoding:NSUTF8StringEncoding];
+        if (start) panel.nameFieldStringValue = start;
+        return ask(panel, end, end_len, out, cap);
+    }
+}
+
+int32_t sigil_ask_open(const uint8_t *ends, uint64_t ends_len, uint8_t *out, uint64_t cap) {
+    @autoreleasepool {
+        if (!NSApp) return -1;
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        panel.prompt = @"Use photo";
+        return ask(panel, ends, ends_len, out, cap);
+    }
+}
+
+// Opens the folder a file is in, with the file picked out.
+int32_t sigil_reveal(const uint8_t *path, uint64_t len) {
+    @autoreleasepool {
+        NSURL *url = url_of(path, len);
+        if (!url) return -1;
+        [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[ url ]];
+        return 0;
     }
 }

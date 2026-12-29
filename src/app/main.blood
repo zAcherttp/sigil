@@ -116,7 +116,7 @@ priv fn opened(o: Opts) -> State {
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, ui.desktop.Host.Live, Pace, Os } {
+    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, Pace, Os } {
         hurry()
         let o = read_opts(std.os.args())
         if o.at == "bench" { std.sys.Stdio.eprintln(bench_drawing(4, [o.line])); return 0u8 }
@@ -227,30 +227,24 @@ priv fn load_thorns(mut s: State) needs { std.sys.Env, std.sys.Fs } {
     }
 }
 
-/// Asks where to save, starting from `name`.
-priv fn ask_path(mut s: State, name: str, ext: str) -> Option<str> needs { ui.desktop.Host } {
-    try { ui.desktop.save_file(ui.desktop.SaveFileOptions { default_name: .Some("$name.$ext"), allowed_extensions: [ext.clone()] })? } catch { _ => { s.say("The save window could not open"); .None } }
-}
-
 /// Does what a button asked of the world outside the window.
-priv fn errand(mut s: State, stage: ui.Size) needs { ui.desktop.Host, Os, std.sys.Env, std.sys.Fs } {
+priv fn errand(mut s: State, stage: ui.Size) needs { Os, std.sys.Env, std.sys.Fs } {
     let what = s.ask
     s.ask = .Nothing
     let name = s.file_name()
     match what {
         .Nothing => {}
-        .Svg => if ask_path(mut s, name, "svg") is .Some(p) { s.save_svg(p); reveal(p) }
-        .Stencil => if ask_path(mut s, "$name-stencil", "pdf") is .Some(p) { s.save_stencil(p); reveal(p) }
-        .Picture => if ask_path(mut s, name, "png") is .Some(p) {
+        .Svg => if ask_save(name, "svg") is .Some(p) { s.save_svg(p); reveal(p) }
+        .Stencil => if ask_save("$name-stencil", "pdf") is .Some(p) { s.save_stencil(p); reveal(p) }
+        .Picture => if ask_save(name, "png") is .Some(p) {
             let (px, w, h) = s.board.page()
             if Os.png_save(std.bytes.of_str(p).view_of(), px.view_of(), w.to_u32(), h.to_u32()) == 0i32 { s.say("Saved $p"); reveal(p) } else { s.say("Could not write to $p") }
         }
-        .Clip => if s.reel is .None { if ask_path(mut s, name, "mp4") is .Some(p) { start_clip(mut s, p) } }
+        .Clip => if s.reel is .None { if ask_save(name, "mp4") is .Some(p) { start_clip(mut s, p) } }
         .Photo => {
-            let picked = try { ui.desktop.open_files(ui.desktop.OpenFileOptions { prompt: .Some("Use photo"), allowed_extensions: ["jpg", "jpeg", "png", "heic", "heif", "tiff", "webp"] })? } catch { _ => { s.say("The photo window could not open"); .None } }
-            if picked is .Some(all) { if !all.is_empty() {
-                if (move read_photo(all[0])) is .Some(p) { s.set_photo(move p, stage) } else { s.say("Could not read that photo") }
-            } }
+            if ask_photo() is .Some(path) {
+                if (move read_photo(path)) is .Some(p) { s.set_photo(move p, stage) } else { s.say("Could not read that photo") }
+            }
         }
         .Demo => s.set_photo(demo_photo(s.tone), stage)
         .Thorns => if thorns_path() is .Some(dir) {
@@ -263,7 +257,7 @@ priv fn errand(mut s: State, stage: ui.Size) needs { ui.desktop.Host, Os, std.sy
 }
 
 /// Shows a saved file in its folder. The file is safe whether or not this works.
-priv fn reveal(path: str) needs { ui.desktop.Host } { try { ui.desktop.reveal_file(path)? } catch { _ => {} } }
+priv fn reveal(path: str) needs { Os } { let _ = Os.reveal(std.bytes.of_str(path).view_of()) }
 
 priv fn start_clip(mut s: State, path: str) needs { Os } {
     if Os.clip_begin(std.bytes.of_str(path).view_of(), CLIP_W, CLIP_H, CLIP_FPS) != 0i32 { s.say("Could not write to $path"); return }
@@ -289,7 +283,7 @@ priv fn State.roll(mut s: State, for_ns: u64) -> Option<str> needs { Os, std.tas
 
 /// The frame loop. Events are taken in as they come but only change what is asked for; the art is
 /// worked on, sent and shown at most once per screen refresh, and not at all when nothing moves.
-priv fn run(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State, o: Opts) needs { ui.WindowHost, ui.desktop.Host, Os, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+priv fn run(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut s: State, o: Opts) needs { ui.WindowHost, Os, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let text = ui.OutlineText {}
     let last = std.perf.now_ns()

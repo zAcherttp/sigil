@@ -7,6 +7,8 @@
 #include <mferror.h>
 #include <codecapi.h>
 #include <propidl.h>
+#include <shlobj.h>
+#include <shobjidl.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -306,4 +308,65 @@ int32_t sigil_clip_end(void) {
     DROP(writer);
     mf.stop();
     return SUCCEEDED(hr) ? 0 : -2;
+}
+
+// Asks for a file: a new one named `name` when saving, else one to read. `ends` is a list such as
+// "png;jpg". Returns the path's length in `out`, 0 when the hand thought better of it.
+static int32_t ask(bool save, const uint8_t *name, uint64_t name_len, const uint8_t *ends, uint64_t ends_len, uint8_t *out, uint64_t cap) {
+    int32_t got = -1;
+    IFileDialog *d = NULL;
+    IShellItem *item = NULL;
+    wchar_t *start = wide(name, name_len), *list = wide(ends, ends_len), *path = NULL;
+    // "png;jpg" as the dialog wants it: "*.png;*.jpg".
+    wchar_t globs[256] = L"*.";
+    size_t at = 2;
+    for (const wchar_t *c = list; c && *c && at < 250; c++) {
+        globs[at++] = *c;
+        if (*c == L';') { globs[at++] = L'*'; globs[at++] = L'.'; }
+    }
+    globs[at] = 0;
+    (void)CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    if (!list || FAILED(CoCreateInstance(save ? &CLSID_FileSaveDialog : &CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileDialog, (void **)&d))) goto done;
+    COMDLG_FILTERSPEC kinds = { save ? L"File" : L"Pictures", globs };
+    FILEOPENDIALOGOPTIONS how = 0;
+    IFileDialog_GetOptions(d, &how);
+    IFileDialog_SetOptions(d, how | FOS_FORCEFILESYSTEM);
+    IFileDialog_SetFileTypes(d, 1, &kinds);
+    if (save) {
+        IFileDialog_SetDefaultExtension(d, list);
+        if (start) IFileDialog_SetFileName(d, start);
+    }
+    HRESULT hr = IFileDialog_Show(d, GetActiveWindow());
+    if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) { got = 0; goto done; }
+    if (FAILED(hr) || FAILED(IFileDialog_GetResult(d, &item)) || FAILED(IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, &path))) goto done;
+    int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path, -1, NULL, 0, NULL, NULL);
+    if (n > 1 && (uint64_t)n <= cap && WideCharToMultiByte(CP_UTF8, 0, path, -1, (char *)out, n, NULL, NULL) == n) got = n - 1;
+done:
+    CoTaskMemFree(path);
+    DROP(item);
+    DROP(d);
+    free(start);
+    free(list);
+    return got;
+}
+
+int32_t sigil_ask_save(const uint8_t *name, uint64_t name_len, const uint8_t *end, uint64_t end_len, uint8_t *out, uint64_t cap) {
+    return ask(true, name, name_len, end, end_len, out, cap);
+}
+
+int32_t sigil_ask_open(const uint8_t *ends, uint64_t ends_len, uint8_t *out, uint64_t cap) {
+    return ask(false, NULL, 0, ends, ends_len, out, cap);
+}
+
+// Opens the folder a file is in, with the file picked out.
+int32_t sigil_reveal(const uint8_t *path, uint64_t len) {
+    wchar_t *name = wide(path, len);
+    if (!name) return -1;
+    (void)CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    PIDLIST_ABSOLUTE id = ILCreateFromPathW(name);
+    free(name);
+    if (!id) return -2;
+    HRESULT hr = SHOpenFolderAndSelectItems(id, 0, NULL, 0);
+    ILFree(id);
+    return SUCCEEDED(hr) ? 0 : -3;
 }

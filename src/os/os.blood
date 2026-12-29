@@ -8,9 +8,32 @@ pub extern service Os {
     fn clip_begin(path: [u8], w: u32, h: u32, fps: u32) -> i32 = "sigil_clip_begin"
     fn clip_frame(px: [u8]) -> i32 = "sigil_clip_frame"
     fn clip_end() -> i32 = "sigil_clip_end"
+    fn ask_save(name: [u8], end: [u8], mut out: [u8]) -> i32 = "sigil_ask_save"
+    fn ask_open(ends: [u8], mut out: [u8]) -> i32 = "sigil_ask_open"
+    fn reveal(path: [u8]) -> i32 = "sigil_reveal"
 }
 
 /// Asks the system to run the calling thread ahead of background work.
 pub shareable extern service Pace {
     fn hurry() -> i32 = "sigil_hurry"
+}
+
+/// What a file dialog wrote: its path, or nothing when it was cancelled or could not open.
+priv fn chosen(raw: Vec<u8>, n: i32) -> Option<str> {
+    if n <= 0i32 { return .None }
+    try { .Some(std.text.from_utf8_slice(raw.items.slice(0, n.to_u64()))?) } catch { _ => .None }
+}
+
+/// Asks where to save, starting from `name`; the path must end in `end`.
+pub fn ask_save(name: str, end: str) -> Option<str> needs { Os } {
+    let raw = Vec.filled<u8>(4096, 0u8)
+    let n = { let into: [u8] = raw.items.slice_mut(0, 4096); Os.ask_save(std.bytes.of_str("$name.$end").view_of(), std.bytes.of_str(end).view_of(), mut into) }
+    chosen(raw, n)
+}
+
+/// Asks for a picture to read.
+pub fn ask_photo() -> Option<str> needs { Os } {
+    let raw = Vec.filled<u8>(4096, 0u8)
+    let n = { let into: [u8] = raw.items.slice_mut(0, 4096); Os.ask_open(std.bytes.of_str("jpg;jpeg;png;heic;heif;tif;tiff;webp").view_of(), mut into) }
+    chosen(raw, n)
 }
