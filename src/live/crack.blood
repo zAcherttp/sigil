@@ -31,7 +31,7 @@ pub struct Chain { root: P, head: [f32; 16], len: [f32; 16], r: [f32; 17], w: f3
 struct Hinge { on: u64, node: u64, off: P }
 
 /// A blade on its way from one chain to another. `one` and `two` are the beats each bone snaps on.
-pub struct Limb { a: Chain, b: Chain, one: [u64; 4], two: [u64; 4], seed: f32, group: u64, still: bool, mid: P, hit: f32 = 0.0, ha: Option<Hinge> = Option.None, hb: Option<Hinge> = Option.None }
+pub struct Limb { a: Chain, b: Chain, one: [u64; 4], two: [u64; 4], seed: f32, group: u64, still: bool, mid: P, hit: f32 = 0.0, far: f32 = 0.0, ha: Option<Hinge> = Option.None, hb: Option<Hinge> = Option.None }
 
 pub struct Crack { limbs: Vec<Limb> = [], order: Vec<u64> = [], way: Break = .Rupture, t: f32 = 0.0, seed: u64 = 1 }
 
@@ -146,9 +146,20 @@ priv fn Crack.hang(mut c: Crack) {
     let was: Vec<[P; 17]> = []
     let will: Vec<[P; 17]> = []
     for l in c.limbs { was.push(l.a.nodes()); will.push(l.b.nodes()) }
+    // How far each has to go, against the longest trip any of them makes; when nothing goes far,
+    // nothing is made a scene of.
+    let trips: Vec<f32> = []
+    let longest: f32 = 0.16
+    for i in 0..n {
+        let sum: f32 = 0.0
+        if !c.limbs[i].still { for e in 0..SEGS + 1 { sum += P.dist(was[i][e], will[i][e]) } }
+        trips.push(sum / (SEGS + 1).to_f32())
+        longest = std.f32.max(longest, trips[i])
+    }
     for k in 0..n {
         let i = weights[k].1
         c.order.push(i)
+        c.limbs[i].far = ramp(trips[i] / longest, 0.10, 0.85)
         c.limbs[i].hit = c.limbs[i].own_blow()
         if k == 0 || c.limbs[i].still || c.limbs[i].group != 0 { continue }
         let ha = Hinge { on: 0, node: 0, off: P { x: 0.0, y: 0.0 } }
@@ -212,20 +223,22 @@ pub fn fight(t: f32) -> f32 {
 
 /// How far toward the new shape a limb that breaks at `hit` has been dragged by `t`. The pull only
 /// grows; each haul wins back nearly all of it, then a little less, until there is no more fight.
-pub fn strain(t: f32, hit: f32) -> f32 {
+/// `far`, 0 to 1, is how far it has to go: that decides how hard it is pulled and how hard it fights.
+pub fn strain(t: f32, hit: f32, far: f32) -> f32 {
     let pull = ramp(t, 0.02, hit)
     let spent = ramp(t, hit - 0.15, hit - 0.03)
-    let hold = lerp(1.14, 0.62, pull) * fight(t) * (1.0 - spent)
-    TAUT * (0.18 * ui.clamp01(t / 0.12) + 0.82 * pull) * (1.0 - hold)
+    let hold = lerp(1.14, 0.62, pull) * lerp(0.55, 1.0, far) * fight(t) * (1.0 - spent)
+    taut(far) * (0.18 * ui.clamp01(t / 0.12) + 0.82 * pull) * (1.0 - hold)
 }
 /// As far as it can be dragged before it bursts.
-const TAUT: f32 = 0.27
+pub fn taut(far: f32) -> f32 { lerp(0.05, 0.36, far) }
 /// How long everything stops dead as a joint bursts, before it flies.
 const STOP: f32 = 0.034
 
-/// Which blow takes this limb: the core first, the furthest last, and neighbours together.
+/// Which blow takes this limb. What has least to do goes first and quietly; what has furthest to go
+/// holds out longest and is the last to break.
 priv fn Limb.own_blow(l: Limb) -> f32 {
-    BLOWS[std.num.clamp<f32>(l.out() * 2.9 + 0.8 * std.f32.sin(l.mid.x * 2.3 + l.mid.y * 3.1) + 0.3, 0.0, 3.0).to_u64()]
+    BLOWS[std.num.clamp<f32>(l.far * 3.1 + l.out() * 0.9 + 0.35 * std.f32.sin(l.mid.x * 2.3 + l.mid.y * 3.1), 0.0, 3.0).to_u64()]
 }
 
 /// How hard the limb is being thrown at this instant, 0 to 1.
@@ -264,9 +277,14 @@ pub fn Limb.come(l: Limb, way: Break, i: u64, t: f32) -> f32 {
         // was going, and locks there. The same for every node: steel this thick does not wave about.
         .Rupture => {
             let e = t - l.hit
-            if e < 0.0 { strain(t, l.hit) }
-            else if e < STOP { TAUT }
-            else { 1.0 - (1.0 - TAUT) * 1.25 * std.f32.exp((STOP - e) * 23.0) * std.f32.cos((e - STOP) * 36.0 + 0.6435) }
+            if e < 0.0 { strain(t, l.hit, l.far) }
+            else if e < STOP { taut(l.far) }
+            else {
+                // A short way: straight in, and shut. A long way: past it, and back.
+                let past = lerp(1.0, 1.62, l.far)
+                let q = e - STOP
+                1.0 - (1.0 - taut(l.far)) * past * std.f32.exp(0.0 - q * lerp(48.0, 26.0, l.far)) * std.f32.cos(q * 36.0 + std.f32.acos(1.0 / past))
+            }
         }
         .Snap | .Socket => l.gone(q, t)
         // Long strain, and the draw back before each break is one you can see coming.
@@ -370,9 +388,10 @@ pub fn Crack.pose(c: Crack) -> Design {
         // How far the limb turns as a whole, and at least enough that the strain and the throw show.
         let swing: f32 = 0.0
         for q in 0..SEGS { swing += (l.b.head[q] - l.a.head[q]) / SEGS.to_f32() }
-        if std.f32.abs(swing) < 0.7 { swing = if swing < 0.0 { -0.7 } else { 0.7 } }
+        let least = 1.1 * l.far
+        if std.f32.abs(swing) < least { swing = if swing < 0.0 { 0.0 - least } else { least } }
         // Metal draws out a little as it is thrown.
-        let thrown = if way is .Rupture && !l.still && l.group == 0 { l.flung(t) } else { 0.0 }
+        let thrown = if way is .Rupture && !l.still && l.group == 0 { l.flung(t) * l.far } else { 0.0 }
         for q in 0..SEGS + 1 {
             let bone = std.num.min<u64>(q / BONE, 3)
             let g = if l.still { 1.0 } else { l.come(way, q, t) }
@@ -387,7 +406,7 @@ pub fn Crack.pose(c: Crack) -> Design {
                 // Its shape only ever goes from the old to the new. What is drawn back and thrown past
                 // is the whole limb, turning about its root in one piece.
                 let k = ui.clamp01(g)
-                h = lerp(l.a.head[q], l.b.head[q], k) + std.num.clamp<f32>((g - k) * swing, -0.34, 0.34)
+                h = lerp(l.a.head[q], l.b.head[q], k) + std.num.clamp<f32>((g - k) * swing, 0.0 - lerp(0.03, 0.52, l.far), lerp(0.03, 0.52, l.far))
                 len = std.f32.max(lerp(l.a.len[q], l.b.len[q], k), 0.0)
             }
             len = len * (1.0 + 0.07 * thrown)
@@ -423,9 +442,9 @@ pub fn Crack.pose(c: Crack) -> Design {
             if way is .Rupture {
                 // Flesh bursts at the joint, wide, and the torn lips stand out in burrs until it closes.
                 // Before that the skin has already started to part, as hairlines.
-                let thin = if s < 0.0 { 0.42 * ramp(s, -0.40, -0.02) } else { 0.0 }
-                let wide = if s < 0.0 || s > 0.46 { 0.0 } else { ramp(s, 0.0, 0.022) * (1.0 - ramp(s, 0.13, 0.46)) }
-                let torn = r.chance(0.36)
+                let thin = if s < 0.0 { 0.42 * ramp(s, -0.40, -0.02) * l.far } else { 0.0 }
+                let wide = if s < 0.0 || s > 0.46 { 0.0 } else { ramp(s, 0.0, 0.022) * (1.0 - ramp(s, 0.13, 0.46)) * ramp(l.far, 0.10, 0.75) }
+                let torn = r.chance(0.44)
                 let e = out.nodes[at + q * BONE]
                 if (wide <= 0.02 && thin <= 0.02) || !torn || e.r < 0.011 { continue }
                 let back = out.nodes[at + q * BONE - 1]
