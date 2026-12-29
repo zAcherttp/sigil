@@ -4,7 +4,7 @@ namespace sigil
 const ROOM: u64 = 540
 pub const WALL: u32 = 1620u32
 /// Every change starts on the same beat, however long it takes.
-const EVERY: f32 = 2.7
+const EVERY: f32 = 3.4
 const CHANGES: u64 = 3
 
 pub struct Wall { bodies: Vec<Design> = [], boards: Vec<Board> = [], cracks: Vec<Crack> = [], at: u64 = 0, total: u64 = 0 }
