@@ -1,0 +1,480 @@
+/// Reads the lines out of an SVG. Strokes are taken as they are; filled shapes, which is how Sigil and
+/// most tracers write, are worn down to the lines in their middle. Text, pictures and effects are passed over.
+namespace sigil
+
+@derive(Copy)
+struct Move { a: f32 = 1.0, b: f32 = 0.0, c: f32 = 0.0, d: f32 = 1.0, e: f32 = 0.0, f: f32 = 0.0 }
+
+priv fn Move.of(m: Move, p: P) -> P { P { x: m.a * p.x + m.c * p.y + m.e, y: m.b * p.x + m.d * p.y + m.f } }
+priv fn Move.then(m: Move, n: Move) -> Move {
+    Move { a: m.a * n.a + m.c * n.b, b: m.b * n.a + m.d * n.b, c: m.a * n.c + m.c * n.d, d: m.b * n.c + m.d * n.d, e: m.a * n.e + m.c * n.f + m.e, f: m.b * n.e + m.d * n.f + m.f }
+}
+
+/// How something is painted; children start from their parent's.
+@derive(Copy)
+struct Paint { fill: bool = true, line: bool = false, white: bool = false, hidden: bool = false, holes: bool = false, ruled: bool = false }
+
+struct Loop { pts: Vec<P>, closed: bool }
+struct Shape { loops: Vec<Loop>, paint: Paint }
+struct Rule { name: str, body: str }
+
+/// Files past this size are not signatures.
+const MOST_BYTES: u64 = 24000000
+const MOST_POINTS: u64 = 600000
+/// Cells along the longer side of a filled shape.
+const CELLS_WIDE: f32 = 620.0
+
+priv fn blank(c: u8) -> bool { c == ' ' || c == ',' || c == '\t' || c == '\n' || c == '\r' }
+
+/// Reads numbers and command letters out of `s`.
+struct Reader { s: str, at: u64 = 0 }
+
+priv fn Reader.skip(mut r: Reader) { while r.at < r.s.len() && blank(r.s.byte(r.at)) { r.at += 1 } }
+
+priv fn Reader.num(mut r: Reader) -> Option<f32> {
+    r.skip()
+    let n = r.s.len()
+    let from = r.at
+    let i = from
+    if i < n && (r.s.byte(i) == '-' || r.s.byte(i) == '+') { i += 1 }
+    let dot = false
+    let any = false
+    while i < n {
+        let c = r.s.byte(i)
+        if c >= '0' && c <= '9' { any = true } else if c == '.' && !dot { dot = true } else { break }
+        i += 1
+    }
+    if !any { return .None }
+    if i + 1 < n && (r.s.byte(i) == 'e' || r.s.byte(i) == 'E') {
+        let j = i + 1
+        if r.s.byte(j) == '-' || r.s.byte(j) == '+' { j += 1 }
+        let digits = j
+        while j < n && r.s.byte(j) >= '0' && r.s.byte(j) <= '9' { j += 1 }
+        if j > digits { i = j }
+    }
+    let start = if r.s.byte(from) == '+' { from + 1 } else { from }
+    // A bare point at either end is allowed here and not by the parser.
+    let text = r.s[start..i].clone()
+    if text.starts_with("-.") { text = "-0${text[1..text.len()]}" } else if text.starts_with(".") { text = "0$text" }
+    text = text.replace(".e", ".0e").replace(".E", ".0E")
+    if text.ends_with(".") { text = "${text}0" }
+    let x = (std.num.parse_f64(text) ?? 0.0).to_f32()
+    r.at = i
+    if std.f32.is_finite(x) { .Some(x) } else { .Some(0.0) }
+}
+
+/// A flag of an arc: one digit, which may run straight into the next number.
+priv fn Reader.flag(mut r: Reader) -> bool {
+    r.skip()
+    if r.at >= r.s.len() { return false }
+    r.at += 1
+    r.s.byte(r.at - 1) == '1'
+}
+
+priv fn letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+priv fn arc(mut to: Vec<P>, a: P, rx0: f32, ry0: f32, tilt: f32, big: bool, sweep: bool, b: P) {
+    let rx = std.f32.abs(rx0)
+    let ry = std.f32.abs(ry0)
+    if rx < 0.000001 || ry < 0.000001 || P.dist(a, b) < 0.0000001 { to.push(b); return }
+    let (s, c) = std.f32.sin_cos(tilt * std.f32.PI / 180.0)
+    let hx = (a.x - b.x) * 0.5
+    let hy = (a.y - b.y) * 0.5
+    let x = c * hx + s * hy
+    let y = c * hy - s * hx
+    let over = x * x / (rx * rx) + y * y / (ry * ry)
+    if over > 1.0 { let k = std.f32.sqrt(over); rx = rx * k; ry = ry * k }
+    let top = rx * rx * ry * ry - rx * rx * y * y - ry * ry * x * x
+    let k = std.f32.sqrt(std.f32.max(top, 0.0) / std.f32.max(rx * rx * y * y + ry * ry * x * x, 0.0000001)) * (if big == sweep { -1.0 } else { 1.0 })
+    let ux = k * rx * y / ry
+    let uy = 0.0 - k * ry * x / rx
+    let from = std.f32.atan2((y - uy) / ry, (x - ux) / rx)
+    let span = std.f32.atan2((0.0 - y - uy) / ry, (0.0 - x - ux) / rx) - from
+    if sweep && span < 0.0 { span += std.f32.TAU }
+    if !sweep && span > 0.0 { span -= std.f32.TAU }
+    let mid = P { x: c * ux - s * uy + (a.x + b.x) * 0.5, y: s * ux + c * uy + (a.y + b.y) * 0.5 }
+    for i in 1..25u64 {
+        let (v, u) = std.f32.sin_cos(from + span * i.to_f32() / 24.0)
+        to.push(P { x: mid.x + c * rx * u - s * ry * v, y: mid.y + s * rx * u + c * ry * v })
+    }
+}
+
+/// Path data as loops of points. Stops quietly at anything it cannot read, as browsers do.
+pub fn read_path(d: str) -> Vec<Loop> {
+    let out: Vec<Loop> = []
+    let r = Reader { s: d.clone() }
+    let now: Vec<P> = []
+    let at = P { x: 0.0, y: 0.0 }
+    let start = at
+    // The last control point, and whether the curve before was a cubic or a quadratic.
+    let ctl = at
+    let was: u8 = ' '
+    let cmd: u8 = ' '
+    let total: u64 = 0
+    while total < MOST_POINTS {
+        r.skip()
+        if r.at >= d.len() { break }
+        let fresh = letter(d.byte(r.at))
+        if fresh { cmd = d.byte(r.at); r.at += 1 }
+        if cmd == ' ' { break }
+        let near = cmd >= 'a'
+        let kind = if near { cmd - 32u8 } else { cmd }
+        let o = if near { at } else { P { x: 0.0, y: 0.0 } }
+        if kind == 'Z' {
+            if !fresh { break }
+            if now.len() > 1 { out.push(Loop { pts: move std.mem.replace(mut now, []), closed: true }) }
+            now = []
+            at = start
+            was = 'Z'
+            continue
+        }
+        let want: u64 = match kind { 'H' | 'V' => 1, 'M' | 'L' | 'T' => 2, 'S' | 'Q' => 4, 'C' => 6, 'A' => 3, _ => 0 }
+        if want == 0 { break }
+        let v = [0.0f32; 6]
+        let ok = true
+        for i in 0..want { if r.num() is .Some(x) { v[i] = x } else { ok = false; break } }
+        if !ok { break }
+        if kind != 'M' && now.is_empty() { now.push(at) }
+        match kind {
+            'M' => {
+                if now.len() > 1 { out.push(Loop { pts: move std.mem.replace(mut now, []), closed: false }) }
+                at = P { x: o.x + v[0], y: o.y + v[1] }
+                start = at
+                now = [at]
+                // More pairs after a move are lines.
+                cmd = if near { 'l' } else { 'L' }
+            }
+            'L' => { at = P { x: o.x + v[0], y: o.y + v[1] }; now.push(at) }
+            'H' => { at = P { x: o.x + v[0], y: at.y }; now.push(at) }
+            'V' => { at = P { x: at.x, y: o.y + v[0] }; now.push(at) }
+            'Q' | 'T' => {
+                let c = if kind == 'Q' { P { x: o.x + v[0], y: o.y + v[1] } } else if was == 'Q' { P { x: 2.0 * at.x - ctl.x, y: 2.0 * at.y - ctl.y } } else { at }
+                let e = if kind == 'Q' { P { x: o.x + v[2], y: o.y + v[3] } } else { P { x: o.x + v[0], y: o.y + v[1] } }
+                for i in 1..7u64 { let t = i.to_f32() / 6.0; now.push(P.lerp(P.lerp(at, c, t), P.lerp(c, e, t), t)) }
+                ctl = c
+                at = e
+            }
+            'C' | 'S' => {
+                let i: u64 = if kind == 'C' { 2 } else { 0 }
+                let a = if kind == 'C' { P { x: o.x + v[0], y: o.y + v[1] } } else if was == 'C' { P { x: 2.0 * at.x - ctl.x, y: 2.0 * at.y - ctl.y } } else { at }
+                let b = P { x: o.x + v[i], y: o.y + v[i + 1] }
+                let e = P { x: o.x + v[i + 2], y: o.y + v[i + 3] }
+                for q in 1..15u64 {
+                    let t = q.to_f32() / 14.0
+                    let m = P.lerp(a, b, t)
+                    now.push(P.lerp(P.lerp(P.lerp(at, a, t), m, t), P.lerp(m, P.lerp(b, e, t), t), t))
+                }
+                ctl = b
+                at = e
+            }
+            _ => {
+                let big = r.flag()
+                let sweep = r.flag()
+                let (x, y) = (r.num(), r.num())
+                let .Some(ex) = x else { break }
+                let .Some(ey) = y else { break }
+                let e = P { x: o.x + ex, y: o.y + ey }
+                arc(mut now, at, v[0], v[1], v[2], big, sweep, e)
+                at = e
+            }
+        }
+        was = if kind == 'T' { 'Q' } else if kind == 'S' { 'C' } else { kind }
+        total += 1
+    }
+    if now.len() > 1 { out.push(Loop { pts: move now, closed: false }) }
+    out
+}
+
+priv fn read_moves(text: str) -> Move {
+    let out = Move {}
+    let at: u64 = 0
+    while at < text.len() {
+        while at < text.len() && !letter(text.byte(at)) { at += 1 }
+        let from = at
+        while at < text.len() && letter(text.byte(at)) { at += 1 }
+        let name = text[from..at].clone()
+        while at < text.len() && text.byte(at) != '(' { at += 1 }
+        let r = Reader { s: text.clone(), at: at + 1 }
+        let v = [0.0f32; 6]
+        let n: u64 = 0
+        while n < 6 && r.at < text.len() { if r.num() is .Some(x) { v[n] = x; n += 1 } else { break } }
+        if n == 0 { break }
+        at = r.at
+        let deg = std.f32.PI / 180.0
+        let m = match name {
+            "matrix" => Move { a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] }
+            "translate" => Move { e: v[0], f: v[1] }
+            "scale" => Move { a: v[0], d: if n > 1 { v[1] } else { v[0] } }
+            "rotate" => {
+                let (s, c) = std.f32.sin_cos(v[0] * deg)
+                Move { e: v[1], f: v[2] }.then(Move { a: c, b: s, c: 0.0 - s, d: c }).then(Move { e: 0.0 - v[1], f: 0.0 - v[2] })
+            }
+            "skewX" => Move { c: std.f32.tan(v[0] * deg) }
+            "skewY" => Move { b: std.f32.tan(v[0] * deg) }
+            _ => Move {}
+        }
+        out = out.then(m)
+    }
+    out
+}
+
+/// Applies one property.
+priv fn Paint.set(mut p: Paint, name: str, value: str) {
+    let v = value.replace("!important", "").trim().clone()
+    let none = v == "none" || v == "transparent"
+    match name {
+        "fill" => { if v != "inherit" { p.fill = !none; let low = std.text.ascii_lower_str(v); p.white = low == "#fff" || low == "#ffffff" || low == "white" } }
+        "stroke" => if v != "inherit" { p.line = !none }
+        "fill-rule" => { p.holes = v == "evenodd"; p.ruled = true }
+        "display" => if none { p.hidden = true }
+        "visibility" => if v == "hidden" { p.hidden = true }
+        _ => {}
+    }
+}
+
+/// Applies `a: b; c: d`.
+priv fn Paint.style(mut p: Paint, text: str) {
+    for one in text.split(";") {
+        let half = one.split(":")
+        if half.len() >= 2 { p.set(half[0].trim(), half[1]) }
+    }
+}
+
+priv fn attr(names: Vec<(str, str)>, want: str) -> str {
+    for i in 0..names.len() { let (n, v) = names[i]; if n == want { return v.clone() } }
+    ""
+}
+priv fn attr_num(names: Vec<(str, str)>, want: str) -> f32 { let r = Reader { s: attr(names, want) }; r.num() ?? 0.0 }
+
+priv fn read_rules(css: str) -> Vec<Rule> {
+    let out: Vec<Rule> = []
+    for one in css.split("}") {
+        let half = one.split("{")
+        if half.len() < 2 { continue }
+        for name in half[half.len() - 2].split(",") { out.push(Rule { name: name.trim().clone(), body: half[half.len() - 1].clone() }) }
+    }
+    out
+}
+
+/// What an element draws, before it is moved. `None` for one that draws nothing.
+priv fn loops_of(tag: str, at: Vec<(str, str)>) -> Vec<Loop> {
+    match tag {
+        "path" => read_path(attr(at, "d"))
+        "line" => [Loop { pts: [P { x: attr_num(at, "x1"), y: attr_num(at, "y1") }, P { x: attr_num(at, "x2"), y: attr_num(at, "y2") }], closed: false }]
+        "polyline" | "polygon" => {
+            let r = Reader { s: attr(at, "points") }
+            let pts: Vec<P> = []
+            while pts.len() < MOST_POINTS { let .Some(x) = r.num() else { break }; let .Some(y) = r.num() else { break }; pts.push(P { x, y }) }
+            if pts.len() < 2 { [] } else { [Loop { pts: move pts, closed: tag == "polygon" }] }
+        }
+        "rect" => {
+            let (x, y, w, h) = (attr_num(at, "x"), attr_num(at, "y"), attr_num(at, "width"), attr_num(at, "height"))
+            // A size in percent is a ground.
+            if w <= 0.0 || h <= 0.0 || attr(at, "width").contains("%") { [] } else { [Loop { pts: [P { x, y }, P { x: x + w, y }, P { x: x + w, y: y + h }, P { x, y: y + h }], closed: true }] }
+        }
+        "circle" | "ellipse" => {
+            let c = P { x: attr_num(at, "cx"), y: attr_num(at, "cy") }
+            let (rx, ry) = if tag == "circle" { (attr_num(at, "r"), attr_num(at, "r")) } else { (attr_num(at, "rx"), attr_num(at, "ry")) }
+            let pts: Vec<P> = []
+            if rx > 0.0 && ry > 0.0 { for i in 0..48u64 { let (s, k) = std.f32.sin_cos(std.f32.TAU * i.to_f32() / 48.0); pts.push(P { x: c.x + rx * k, y: c.y + ry * s }) } }
+            if pts.is_empty() { [] } else { [Loop { pts: move pts, closed: true }] }
+        }
+        _ => []
+    }
+}
+
+/// Everything drawn in `text`, in the space of the whole picture, and the size that gives itself.
+priv fn read_shapes(text: str) -> (Vec<Shape>, P) {
+    let out: Vec<Shape> = []
+    let size = P { x: 0.0, y: 0.0 }
+    let rules: Vec<Rule> = []
+    let stack: Vec<(Move, Paint)> = [(Move {}, Paint {})]
+    let n = text.len()
+    let at: u64 = 0
+    let points: u64 = 0
+    while at < n && points < MOST_POINTS {
+        while at < n && text.byte(at) != '<' { at += 1 }
+        if at + 1 >= n { break }
+        if text[at..n].starts_with("<!--") { at = try { text.find_from("-->", at)? } catch { _ => n }; continue }
+        let c = text.byte(at + 1)
+        if c == '!' || c == '?' {
+            let boxed = false
+            while at < n && (boxed || text.byte(at) != '>') { if text.byte(at) == '[' { boxed = true }; if text.byte(at) == ']' { boxed = false }; at += 1 }
+            continue
+        }
+        if c == '/' {
+            if stack.len() > 1 { stack.truncate(stack.len() - 1) }
+            while at < n && text.byte(at) != '>' { at += 1 }
+            continue
+        }
+        at += 1
+        let from = at
+        while at < n && !blank(text.byte(at)) && text.byte(at) != '>' && text.byte(at) != '/' { at += 1 }
+        let name = text[from..at].clone()
+        let tag = if name.starts_with("svg:") { name[4..name.len()].clone() } else { name.clone() }
+        let names: Vec<(str, str)> = []
+        let empty = false
+        while at < n && text.byte(at) != '>' {
+            if text.byte(at) == '/' { empty = true; at += 1; continue }
+            if blank(text.byte(at)) { at += 1; continue }
+            empty = false
+            let a = at
+            while at < n && text.byte(at) != '=' && text.byte(at) != '>' && text.byte(at) != '/' && !blank(text.byte(at)) { at += 1 }
+            let key = text[a..at].clone()
+            while at < n && blank(text.byte(at)) { at += 1 }
+            if at >= n || text.byte(at) != '=' { if at == a { at += 1 }; continue }
+            at += 1
+            while at < n && blank(text.byte(at)) { at += 1 }
+            if at >= n { break }
+            let quote = text.byte(at)
+            if quote != '"' && quote != '\'' { continue }
+            at += 1
+            let v = at
+            while at < n && text.byte(at) != quote { at += 1 }
+            names.push((move key, text[v..at].clone()))
+            if at < n { at += 1 }
+        }
+        if at < n { at += 1 }
+        if tag == "style" && !empty {
+            let end = try { text.find_from("</", at)? } catch { _ => n }
+            let raw = text[at..end].clone()
+            let css = raw.replace("<![CDATA[", "")
+            for r in read_rules(css) { rules.push(Rule { name: r.name.clone(), body: r.body.clone() }) }
+            at = end
+            stack.push((Move {}, Paint {}))
+            continue
+        }
+        let (m, paint) = stack[stack.len() - 1]
+        for i in 0..names.len() { let (k, v) = names[i]; paint.set(k, v) }
+        let classes = attr(names, "class")
+        for r in rules { if r.name == tag { paint.style(r.body) } }
+        for one in classes.split(" ") { for r in rules { if r.name.len() > 1 && r.name.starts_with(".") && r.name[1..r.name.len()] == one.trim() { paint.style(r.body) } } }
+        paint.style(attr(names, "style"))
+        match tag { "defs" | "clipPath" | "mask" | "symbol" | "pattern" | "marker" | "text" | "metadata" => paint.hidden = true, _ => {} }
+        let turn = attr(names, "transform")
+        if !turn.is_empty() { m = m.then(read_moves(turn)) }
+        if tag == "svg" && stack.len() == 1 {
+            let r = Reader { s: attr(names, "viewBox") }
+            let _ = r.num()
+            let _ = r.num()
+            size = P { x: r.num() ?? 0.0, y: r.num() ?? 0.0 }
+        }
+        if !paint.hidden && (paint.fill || paint.line || paint.ruled) {
+            let loops: Vec<Loop> = []
+            for l in loops_of(tag, names) {
+                let pts: Vec<P> = []
+                for p in l.pts { pts.push(m.of(p)) }
+                points += pts.len()
+                loops.push(Loop { pts: move pts, closed: l.closed })
+            }
+            if !loops.is_empty() { out.push(Shape { loops: move loops, paint }) }
+        }
+        if !empty { stack.push((m, paint)) }
+    }
+    (move out, size)
+}
+
+priv fn Shape.frame(s: Shape) -> (P, P) {
+    let lo = P { x: 1000000000.0, y: 1000000000.0 }
+    let hi = P { x: -1000000000.0, y: -1000000000.0 }
+    for l in s.loops { for p in l.pts {
+        lo = P { x: std.f32.min(lo.x, p.x), y: std.f32.min(lo.y, p.y) }
+        hi = P { x: std.f32.max(hi.x, p.x), y: std.f32.max(hi.y, p.y) }
+    } }
+    (lo, hi)
+}
+
+/// Whether `s` is only the level strips that shade Sigil's metal.
+priv fn Shape.shading(s: Shape) -> bool {
+    if s.paint.fill || s.loops.len() < 2 { return false }
+    for l in s.loops { if l.pts.len() != 2 || l.pts[0].y != l.pts[1].y { return false } }
+    true
+}
+
+/// Fills `s` into `m`, or rubs it out.
+priv fn Mask.lay(mut m: Mask, s: Shape, ink: bool) {
+    let rows: Vec<Vec<(f32, bool)>> = []
+    for _ in 0..m.ny { rows.push([]) }
+    for l in s.loops {
+        let n = l.pts.len()
+        for i in 0..n {
+            let a = l.pts[i]
+            let b = l.pts[(i + 1) % n]
+            let ya = (a.y - m.y) / m.h
+            let yb = (b.y - m.y) / m.h
+            let down = yb > ya
+            let (lo, hi) = if down { (ya, yb) } else { (yb, ya) }
+            let j = std.f32.max(std.f32.ceil(lo), 0.0).to_u64()
+            while j < m.ny && j.to_f32() < hi {
+                let x = a.x + (b.x - a.x) * (j.to_f32() - ya) / (yb - ya)
+                // Kept in order as they come; a row is crossed only a few times.
+                let at = rows[j].len()
+                rows[j].push((x, down))
+                while at > 0 { let (o, w) = rows[j][at - 1]; if o <= x { break }; rows[j][at] = (o, w); at -= 1 }
+                rows[j][at] = (x, down)
+                j += 1
+            }
+        }
+    }
+    for j in 1..m.ny - 1 {
+        let wind: i64 = 0
+        for i in 0..rows[j].len() {
+            let (x, down) = rows[j][i]
+            wind += if s.paint.holes { 1 - 2 * (wind % 2) } else if down { 1 } else { -1 }
+            if wind == 0 || i + 1 == rows[j].len() { continue }
+            let (to, _) = rows[j][i + 1]
+            let p = std.f32.max(std.f32.ceil((x - m.x) / m.h), 1.0).to_u64()
+            while p + 1 < m.nx && p.to_f32() * m.h + m.x < to { m.on[j * m.nx + p] = ink; p += 1 }
+        }
+    }
+}
+
+/// The lines of the picture in `text`; none when there is nothing in it to use.
+pub fn bones_from_svg(text: str) -> Bones {
+    if text.len() > MOST_BYTES { return Bones {} }
+    let (all, size) = read_shapes(text)
+    let lo = P { x: 1000000000.0, y: 1000000000.0 }
+    let hi = P { x: -1000000000.0, y: -1000000000.0 }
+    // Sigil's outline and liquid files may hold the body as one path with holes and no fill.
+    let body = false
+    for s in all { if s.paint.ruled && !s.paint.fill { let shut = true; for l in s.loops { if !l.closed { shut = false } }; if shut { body = true } } }
+    let keep: Vec<u64> = []
+    for i in 0..all.len() {
+        let s = all[i]
+        if s.loops.is_empty() { continue }
+        let (a, b) = s.frame()
+        if (body && !(s.paint.ruled && !s.paint.fill)) || s.shading() { continue }
+        // The ground the picture lies on.
+        if all.len() > 1 && s.loops.len() == 1 && s.loops[0].pts.len() <= 6 && s.loops[0].closed && size.x > 0.0 && b.x - a.x > size.x * 0.97 && b.y - a.y > size.y * 0.97 { continue }
+        keep.push(i)
+        lo = P { x: std.f32.min(lo.x, a.x), y: std.f32.min(lo.y, a.y) }
+        hi = P { x: std.f32.max(hi.x, b.x), y: std.f32.max(hi.y, b.y) }
+    }
+    let wide = std.f32.max(hi.x - lo.x, hi.y - lo.y)
+    if keep.is_empty() || !(wide > 0.0) || !std.f32.is_finite(wide) { return Bones {} }
+    let h = wide / CELLS_WIDE
+    let nx = ((hi.x - lo.x) / h).to_u64() + 7
+    let ny = ((hi.y - lo.y) / h).to_u64() + 7
+    let m = Mask { nx, ny, x: lo.x - 3.0 * h, y: lo.y - 3.0 * h, h, on: Vec.filled<bool>(nx * ny, false) }
+    let lines: Vec<Vec<P>> = []
+    let filled = false
+    let dark = false
+    for i in keep { if all[i].paint.fill && !all[i].paint.white { dark = true } }
+    for i in keep {
+        let s = all[i]
+        // White over black is a hole; white alone is the drawing.
+        if s.paint.fill || body { m.lay(s, !(dark && s.paint.white)); filled = true; continue }
+        for l in s.loops {
+            let line = l.pts.clone()
+            if l.closed { line.push(l.pts[0]) }
+            lines.push(move line)
+        }
+    }
+    if !filled { return settle_bones(lines, .None, 0.0) }
+    if lines.is_empty() { return bones_in(move m) }
+    // Both: the shapes' lines are put back among the strokes.
+    let depth = m.depth()
+    m.wear()
+    for l in m.strokes(depth) { lines.push(l.clone()) }
+    settle_bones(lines, .None, 0.0)
+}

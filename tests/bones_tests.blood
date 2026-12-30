@@ -1,0 +1,87 @@
+/// Lines out of shapes: thinning, and reading SVG.
+namespace sigil
+
+priv fn svg(inside: str) -> str { "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 200 100\">$inside</svg>" }
+priv fn long(b: Bones) -> f32 { let sum: f32 = 0.0; for l in b.hand { sum += path_len(l) }; sum }
+
+test "a stroke in an svg is the stroke in the signature" {
+    let b = bones_from_svg(svg("<path fill=\"none\" stroke=\"#000\" d=\"M10 50 L190 50\"/>"))
+    assert !b.half && b.hand.len() == 1
+    assert std.f32.abs(long(b) - 1.9) < 0.01
+    // Relative, short and joined-up numbers, groups, classes, and the ground under it all.
+    let c = bones_from_svg(svg("<style>.a{fill:none;stroke:red}</style><rect width=\"200\" height=\"100\" fill=\"#fff\"/><g transform=\"translate(10 20) scale(.5)\"><path class=\"a\" d=\"m0 0h1e2v.5.5l-10-10\"/><polyline class=\"a\" points=\"0,40 100,40\"/></g><defs><path class=\"a\" d=\"M0 0L999 999\"/></defs>"))
+    assert c.hand.len() == 2 && c.hand[0].len() == 5
+}
+
+test "curves and arcs end where they say" {
+    let b = read_path("M0 0C0 10 10 10 10 0S20-10 20 0Q25 5 30 0T40 0A5 5 0 0 1 50 0a5 5 0 1050 0zM1 1")
+    assert b.len() == 1 && b[0].closed
+    assert P.dist(b[0].pts[b[0].pts.len() - 1], P { x: 100.0, y: 0.0 }) < 0.01
+}
+
+test "a filled bar is worn down to one line, a filled cross to two" {
+    let bar = bones_from_svg(svg("<path d=\"M10 45H190V55H10Z\"/>"))
+    assert bar.half
+    let cross = bones_from_svg(svg("<path d=\"M20 20L30 15L150 80L140 85Z\"/><path d=\"M150 20L140 15L70 90L80 95Z\"/>"))
+    // Each runs straight through the other.
+    assert cross.hand.len() == 2
+    for l in cross.hand { assert path_len(l) > 0.6 }
+}
+
+test "junk is no signature and does no harm" {
+    for bad in ["", "<", "<svg", "<svg>", "hello", "<svg><path d=\"M\"/></svg>", "<svg><path d=\"MLCQAZ 1 1e999 . - e\"/></svg>", "<svg><path d='M0 0 L", "<svg><g><g></g></g></g></g><path/></svg>", "<!-- <svg>", "<svg><rect width=\"-5\" height=\"0\"/></svg>", "<svg><path fill=\"none\" stroke=\"red\" d=\"M1 1L1 1\"/></svg>", "<!DOCTYPE svg [ <!ENTITY a \"b\"> ]><svg><style>.a{</style></svg>"] {
+        assert !signed(bones_from_svg(bad).hand)
+    }
+}
+
+test "sigil reads its own files back in every line, and knows an even one" {
+    let cfg = Cfg { form: .Mask, sym: 11, seed: 3 }
+    let d = build(cfg, [], [])
+    let first: f32 = 0.0
+    for line in LINES {
+        let b = bones_from_svg(to_svg(d, cfg.flow, line, Skin.Void.palette()))
+        assert b.half && signed(b.hand)
+        // The same body, however it was painted.
+        if first == 0.0 { first = long(b) }
+        assert std.f32.abs(long(b) - first) < 0.05 * first
+        for l in b.hand { for p in l { assert p.x >= 0.0 } }
+    }
+    assert !bones_from_svg(to_svg(build(Cfg { form: .Wing }, [], []), 0.3, .Solid, Skin.Void.palette())).half
+}
+
+test "a sign can be fed back into itself again and again and stays one clear body" {
+    for start in [Wish { hand: demo_hand() }, Wish.of(strike("love")), Wish.of(strike("nothing can hold me"))] {
+        let word = start.twin()
+        for _ in 0..4u64 {
+            let cfg = wish_cfg(word)
+            let d = build_with(cfg, word, [], [])
+            assert fuse(d, cfg.flow, 200.0).parts == 1
+            let b = bones_in(mask_of(d, cfg.flow))
+            assert signed(b.hand) && b.hand.len() <= MOST_STROKES && long(b) < MOST_LINE + 3.0
+            word = Wish { hand: copy_hand(b.hand), half: b.half }
+        }
+    }
+}
+
+test "in the ritual a file is laid down, taken back whole, and feeding can be undone" {
+    let s = State.open(Cfg {})
+    let _ = on(mut s, .Sign, ui.Cmds.new<Msg>())
+    s.rite.load(Bones {})
+    assert !s.rite.note.is_empty() && s.rite.hand.is_empty()
+    s.rite.load(bones_from_svg(svg("<path d=\"M20 20L30 15L150 80L140 85Z\"/><path d=\"M150 20L140 15L70 90L80 95Z\"/>")))
+    assert s.rite.note.is_empty() && s.rite.hand.len() == 2
+    let _ = on(mut s, .Undo, ui.Cmds.new<Msg>())
+    assert s.rite.hand.is_empty() && !s.rite.half
+    s.rite = Ritual { phase: .Ask }
+    s.rite.say("love")
+    s.rite.begin([])
+    for _ in 0..200u64 { s.frame(FRAME) }
+    let first = s.rite.cfg
+    let _ = on(mut s, .Feed, ui.Cmds.new<Msg>())
+    assert s.rite.signing && s.rite.phase is .Bind && !s.rite.hand.is_empty()
+    for _ in 0..200u64 { s.frame(FRAME) }
+    let _ = on(mut s, .Feed, ui.Cmds.new<Msg>())
+    let _ = on(mut s, .Undo, ui.Cmds.new<Msg>())
+    let _ = on(mut s, .Undo, ui.Cmds.new<Msg>())
+    assert !s.rite.signing && s.rite.cfg == first
+}

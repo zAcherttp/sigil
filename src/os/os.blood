@@ -32,8 +32,11 @@ pub fn ask_save(name: str, end: str) -> Option<str> needs { Os } {
 }
 
 /// Asks for a picture to read.
-pub fn ask_photo() -> Option<str> needs { Os } {
+pub fn ask_photo() -> Option<str> needs { Os } { ask_open("jpg;jpeg;png;heic;heif;tif;tiff;webp") }
+
+/// Asks for a file that ends in one of `ends`.
+pub fn ask_open(ends: str) -> Option<str> needs { Os } {
     let raw = Vec.filled<u8>(4096, 0u8)
-    let n = { let into: [u8] = raw.items.slice_mut(0, 4096); Os.ask_open(std.bytes.of_str("jpg;jpeg;png;heic;heif;tif;tiff;webp").view_of(), mut into) }
+    let n = { let into: [u8] = raw.items.slice_mut(0, 4096); Os.ask_open(std.bytes.of_str(ends).view_of(), mut into) }
     chosen(raw, n)
 }

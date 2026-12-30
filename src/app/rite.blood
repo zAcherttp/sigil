@@ -10,6 +10,9 @@ const STRIKE: f32 = 0.95
 /// How far the row of letters reaches either side of the middle.
 const ROOM: f32 = 1.12
 
+/// A sign that can be gone back to.
+struct Stage { cfg: Cfg, signing: bool, hand: Vec<Vec<P>>, half: bool }
+
 pub struct Ritual {
     phase: Phase = .Off
     /// Seconds into the phase.
@@ -26,13 +29,18 @@ pub struct Ritual {
     crack: Option<Crack> = Option.None
     /// What `art` was built from, and the ones before it.
     cfg: Cfg = Cfg {}
-    past: Vec<Cfg> = []
+    past: Vec<Stage> = []
     /// The sign is breaking into another of itself, and not out of the words.
     again: bool = false
     /// Signing in place of writing: the strokes so far, and whether the pen is down.
     signing: bool = false
     hand: Vec<Vec<P>> = []
     down: bool = false
+    /// The strokes are one side of something even, and how many of them came out of a file.
+    half: bool = false
+    loaded: u64 = 0
+    /// Said in place of the heading.
+    note: str = ""
     fire: Fire = Fire {}
     /// Set once something has been burned.
     done: bool = false
@@ -57,12 +65,12 @@ pub fn Ritual.say(mut r: Ritual, move word: str) {
 }
 
 /// What is being bound.
-pub fn Ritual.wish(r: Ritual) -> Wish { if r.signing { Wish { hand: copy_hand(r.hand) } } else { Wish.of(r.glyphs) } }
+pub fn Ritual.wish(r: Ritual) -> Wish { if r.signing { Wish { hand: copy_hand(r.hand), half: r.half } } else { Wish.of(r.glyphs) } }
 
 /// The pen touches down, moves to `p`, or lifts.
 pub fn Ritual.ink(mut r: Ritual, p: P, start: bool) {
     if !(r.phase is .Ask) || !r.signing { return }
-    if start { r.hand.push([p]); r.down = true; r.fresh = true; return }
+    if start { r.note = ""; r.hand.push([p]); r.down = true; r.fresh = true; return }
     if !r.down { return }
     let i = r.hand.len() - 1
     let last = r.hand[i][r.hand[i].len() - 1]
@@ -75,7 +83,7 @@ pub fn Ritual.step(mut r: Ritual, dt: f32) {
     r.t += dt
     if r.phase is .Burn { r.fire.step(dt) }
     if (move std.mem.replace(mut r.crack, .None)) is .Some(c) { c.t = r.t; r.crack = .Some(move c) }
-    if r.phase is .Ask && r.signing && r.fresh { r.row = written(r.hand) }
+    if r.phase is .Ask && r.signing && r.fresh { r.row = written(r.hand, r.half) }
     if r.phase.lasts() == 0.0 || r.t < r.phase.lasts() { return }
     match r.phase {
         .Strike => {
@@ -109,7 +117,7 @@ pub fn Ritual.begin(mut r: Ritual, own: Vec<Thorn>) {
     r.cut(wish_cfg(r.wish()), own)
     if !r.signing { r.go(.Strike); return }
     // Nothing is struck from a signature: it breaks at once.
-    r.row = written(r.hand)
+    r.row = written(r.hand, r.half)
     r.crack = .Some(Crack.new(r.row, r.art, r.cfg.seed))
     r.go(.Bind)
 }
@@ -126,19 +134,57 @@ pub fn Ritual.turn_into(mut r: Ritual, cfg: Cfg, own: Vec<Thorn>) {
 /// Whether there is a sign to change.
 priv fn Ritual.bound(r: Ritual) -> bool { r.phase is .Charged || r.phase is .Bind }
 
+priv fn Ritual.remember(mut r: Ritual) { r.past.push(Stage { cfg: r.cfg, signing: r.signing, hand: copy_hand(r.hand), half: r.half }) }
+
+/// Lays the lines of a file down as the signature.
+pub fn Ritual.load(mut r: Ritual, bones: Bones) {
+    if !(r.phase is .Ask) || !r.signing { return }
+    if !signed(bones.hand) { r.note = "There are no lines to use in that file."; return }
+    r.note = ""
+    r.hand = copy_hand(bones.hand)
+    r.half = bones.half
+    r.loaded = r.hand.len()
+    r.down = false
+    r.fresh = true
+}
+
+/// Makes the sign as it stands the bones of the next one.
+pub fn Ritual.feed(mut r: Ritual, own: Vec<Thorn>) {
+    if !r.bound() { return }
+    let bones = bones_in(mask_of(r.art, r.flow))
+    if !signed(bones.hand) { return }
+    r.remember()
+    r.signing = true
+    r.hand = copy_hand(bones.hand)
+    r.half = bones.half
+    r.turn_into(wish_cfg(r.wish()), own)
+}
+
 /// Binds the same words again another way; see `dealt`.
 pub fn Ritual.deal(mut r: Ritual, deep: bool, own: Vec<Thorn>) {
     if !r.bound() { return }
-    r.past.push(r.cfg)
+    r.remember()
     r.turn_into(dealt(r.cfg, r.wish(), deep), own)
 }
 
 /// Goes back to the sign before this one, or takes back the last stroke of a signature.
 pub fn Ritual.back(mut r: Ritual, own: Vec<Thorn>) {
-    if r.phase is .Ask && r.signing && !r.hand.is_empty() { r.hand.truncate(r.hand.len() - 1); r.down = false; r.fresh = true; return }
+    if r.phase is .Ask && r.signing && !r.hand.is_empty() {
+        // What a file brought goes all at once.
+        let left = if r.hand.len() == r.loaded { 0 } else { r.hand.len() - 1 }
+        r.hand.truncate(left)
+        if left == 0 { r.loaded = 0; r.half = false }
+        r.down = false
+        r.fresh = true
+        return
+    }
     if !r.bound() || r.past.is_empty() { return }
-    let cfg = r.past[r.past.len() - 1]
-    r.past.truncate(r.past.len() - 1)
+    let last = r.past.len() - 1
+    let cfg = r.past[last].cfg
+    r.signing = r.past[last].signing
+    r.half = r.past[last].half
+    r.hand = copy_hand(r.past[last].hand)
+    r.past.truncate(last)
     r.turn_into(cfg, own)
 }
 
@@ -210,14 +256,16 @@ pub fn draw_ritual(s: State, mut v: ui.View<Msg>, vp: ui.Size) {
         if r.bound() {
             v.key(.Char { ch: 'r' }, ui.Mods {}, .Reroll)
             v.key(.Char { ch: 'm' }, ui.Mods {}, .Mutate)
+            v.key(.Char { ch: 'f' }, ui.Mods {}, .Feed)
         }
         v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo)
         // Once there is a sign the buttons stay put while it breaks into the next.
         if r.phase is .Charged || (r.phase is .Bind && r.again) {
             v.col("choose", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Center, pad: ui.Insets.all(22.0) }) { mut v =>
-                v.row("two", ui.Box { w: .Fixed { pt: 560.0 }, gap: 10.0, align: .Center }) { mut v =>
+                v.row("two", ui.Box { w: .Fixed { pt: 660.0 }, gap: 10.0, align: .Center }) { mut v =>
                     act(mut v, red, "reroll", "Reroll", false, .Reroll)
                     act(mut v, red, "mutate", "Mutate", false, .Mutate)
+                    act(mut v, red, "feed", "Feed it back", false, .Feed)
                     act(mut v, red, "undo", "Undo", false, .Undo)
                     act(mut v, red, "keep", "Keep it", true, .Keep)
                     act(mut v, red, "burn", "Burn it", false, .Burn)
@@ -266,11 +314,12 @@ priv fn ask(r: Ritual, mut v: ui.View<Msg>, vp: ui.Size, pal: Palette) {
     })
     let side = std.f32.max((vp.w - 460.0) * 0.5, 16.0)
     v.col("ask", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: side, top: vp.h * 0.13, right: side, bottom: 36.0 } }) { mut v =>
-        v.text_box("h", if r.done { "It is done. Forget it." } else if r.signing { "Sign your name." } else { "What do you want?" }, .Fill, .Hug, h1)
+        v.text_box("h", if !r.note.is_empty() { r.note } else if r.done { "It is done. Forget it." } else if r.signing { "Sign your name." } else { "What do you want?" }, .Fill, .Hug, h1)
         v.spacer("s1", .Fill, .Fill)
         v.row("in", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, gap: 10.0, align: .Center }) { mut v =>
             if r.signing {
                 act(mut v, pal, "write", "Write instead", false, .Rite)
+                act(mut v, pal, "load", "Load SVG", false, .Want(.Bones))
                 act(mut v, pal, "undo", "Undo", false, .Undo)
                 act(mut v, pal, "begin", "Bind", true, .Begin)
                 return

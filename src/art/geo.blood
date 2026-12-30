@@ -54,15 +54,17 @@ pub fn Rng.chance(mut r: Rng, p: f32) -> bool { r.unit() < p }
 
 /// How a blade's width runs from root to tip.
 @derive(Copy, Eq)
-pub enum Prof { Moon, Horn, Hook, Rope, Limb }
+pub enum Prof { Moon, Horn, Needle, Hook, Rope, Limb }
 
 pub fn Prof.at(p: Prof, u: f32) -> f32 {
     let k = ui.clamp01(1.0 - u)
     match p {
         // A crescent: fat belly, two needles. The sine of pi comes out a hair below 0, which has no power.
         .Moon => std.f32.pow(std.f32.max(std.f32.sin(std.f32.PI * ui.clamp01(u)), 0.0), 1.25)
-        // Rooted wide, drawn out to a long needle.
-        .Horn => 0.55 * std.f32.pow(k, 1.9) + 0.45 * std.f32.pow(k, 0.7) + 0.16 * std.f32.sin(std.f32.PI * k * k)
+        // Wide just above a narrow root, so it does not stand on its parent like a knob, then a long needle.
+        .Horn => (0.30 + 0.70 * ramp(u, 0.0, 0.13)) * Prof.Needle.at(u)
+        // Rooted wide, for running on from a line that ends.
+        .Needle => 0.55 * std.f32.pow(k, 1.9) + 0.45 * std.f32.pow(k, 0.7) + 0.16 * std.f32.sin(std.f32.PI * k * k)
         // Keeps its body round the bend, then closes fast.
         .Hook => (0.72 + 0.28 * std.f32.sin(std.f32.PI * u)) * std.f32.pow(k, 0.55)
         // Never quite closes, so other marks can join its ends.
@@ -100,19 +102,19 @@ pub enum Form { Link, Spine, Mask, Heart, Tendril, Halo, Wing, Blank }
 @derive(Copy, Eq)
 pub enum Body { Plain, Uneven, Serpent, Crescent, Chimera }
 
-/// Everything that decides a sigil's shape. `seed` picks the structure, `detail` the ornament.
+/// Everything that decides a sigil's shape. It starts out spare: a few strong lines and room between them. `seed` picks the structure, `detail` the ornament.
 @derive(Copy, Eq)
 pub struct Cfg {
     form: Form = .Link
     seed: u64 = 1
     detail: u64 = 1
-    growth: f32 = 0.6
-    thorns: f32 = 0.5
-    curl: f32 = 0.5
-    weight: f32 = 0.5
+    growth: f32 = 0.12
+    thorns: f32 = 0.45
+    curl: f32 = 0.22
+    weight: f32 = 0.60
     /// How far joints web together.
-    flow: f32 = 0.5
-    chaos: f32 = 0.3
+    flow: f32 = 0.30
+    chaos: f32 = 0.12
     /// Tens: how many turns about the centre (1 is none). Units: how many mirror axes (0 to 2).
     sym: u64 = 10
     body: Body = .Plain

@@ -59,7 +59,7 @@ Every button shows the stroke it makes, and the spines follow the sliders. **Siz
 
 **Mirror** copies every stroke across one axis or two. **Turn** repeats it 3 to 8 times round the centre. They combine.
 
-Start from a form (Link, Spine, Mask, Heart, Tendril, Halo, Wing) and draw over it, or press **Clear** for an empty stage. **Flow** sets how far joints web together. **Line** is Liquid (shaded metal, the default), Outline or Solid.
+Start from a form (Link, Spine, Mask, Heart, Tendril, Halo, Wing) and draw over it, or press **Clear** for an empty stage. Forms start out spare, with a few strong lines; **Growth** fills them in. **Flow** sets how far joints web together. **Line** is Liquid (shaded metal, the default), Outline or Solid.
 
 **Bodies.** A form is not always an upright mirror. Its two sides can be grown from different seeds, its spine can bend into a serpent or a crescent, it can be crossed with another form, and any of these can turn about a centre. **Reroll** deals a new body each time until you pick one yourself; **Mutate** keeps the body and changes the ornament.
 
@@ -70,6 +70,8 @@ Start from a form (Link, Spine, Mask, Heart, Tendril, Halo, Wing) and draw over 
 <p align="center"><img src="docs/bind.gif" width="560" alt="The words nothing can hold me, typed in metal, breaking into one sigil, then glowing inside it"></p>
 
 **Sign your name** and your signature becomes the sigil. Your own line is the bones: horns grow from its high and low points and its ends run on into needles. It is first bound as you wrote it; **Reroll** stands it on end and mirrors, bends or turns it until only you know it is there. It writes itself again in red so you can see where.
+
+**Load SVG** uses a file in place of your pen: a signature, a logo, or something Sigil saved. Drawn lines are used as they are, and filled shapes are worn down to the lines in their middle. **Feed it back** does the same with the sign on screen, so it grows out of itself, as many times as you like.
 
 <p align="center"><img src="docs/sign.gif" width="560" alt="A signature written in metal, breaking into a sigil, then bent into a serpent with the signature still glowing inside it"></p>
 
@@ -97,6 +99,7 @@ The limits start at 0.5 mm lines and 1 mm gaps. Those are only starting points: 
 |---|---|
 | R / M / P | break the bones into a new design / a new version of this one / replay the growth |
 | B / N / Esc | bind words / sign your name / leave |
+| F | in the ritual: feed the sign back into itself |
 | ⌘Z / ⌘S (Ctrl on Windows) | undo / save an SVG |
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/divider-dark.svg"><img alt="" src="docs/divider-light.svg" width="760"></picture></p>
@@ -105,9 +108,9 @@ The limits start at 0.5 mm lines and 1 mm gaps. Those are only starting points: 
 
 | Folder | Holds |
 |---|---|
-| `src/art` | the art itself: `geo` blades and symmetry, `forms`, `body` plans, `grow` tools and spines, `flesh` one closed contour, `check` the tattoo check, `lay` placing on a body, `own` drawn thorns, `sign` signatures, `letters` Roman capitals, `wordmark` |
+| `src/art` | the art itself: `geo` blades and symmetry, `forms`, `body` plans, `grow` tools and spines, `flesh` one closed contour, `check` the tattoo check, `lay` placing on a body, `own` drawn thorns, `sign` signatures, `bones` the lines inside a shape, `letters` Roman capitals, `wordmark` |
 | `src/live` | what moves on screen: `board` the tiles, `ink` skins and metal, `crack` how one design breaks into the next, `photo`, `fire` |
-| `src/save` | files: `svg`, `stencil`, `reel`, and `demo` the film above |
+| `src/save` | files: `svg`, `stencil`, `reel`, and `load` reading SVG, `demo` the film above |
 | `src/app` | state and screens: `app`, `samples` on the buttons, `ritual` and `rite`, `main`, `bench` |
 | `src/os` | what the system does for us, once for macOS and once for Windows: photos, PNG, video and file dialogs |
 | `tests`, `scripts`, `docs` | tests, offscreen renders, and the pictures on this page |

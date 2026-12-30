@@ -3,14 +3,14 @@ namespace sigil
 
 test "a signature is one body in every body it can take, and a bigger one than was written" {
     let word = Wish { hand: demo_hand() }
-    let first = hand_cfg(word.hand)
+    let first = hand_cfg(word.hand, false)
     assert first.sym == 10 && first.body is .Plain
     for n in 0..14u64 {
         let seed = n * 31 + 1
-        let (body, sym) = hand_body(seed)
+        let (body, sym) = hand_body(seed, false)
         let cfg = if n == 0 { first } else { Cfg { seed, detail: seed, body, sym, ..first } }
         let d = build_with(cfg, word, [], [])
-        assert d.work.blades.len() > written(word.hand).work.blades.len()
+        assert d.work.blades.len() > written(word.hand, false).work.blades.len()
         for p in d.work.pts { assert std.f32.is_finite(p.x) && std.f32.is_finite(p.y) }
         assert fuse(d, cfg.flow, 200.0).parts == 1
         // The line itself is still in there, link after link.
@@ -29,7 +29,7 @@ test "any scrawl can be signed with: a dot, a line down the page, one flat strok
     for hand in hands {
         assert signed(hand)
         for sym in [10u64, 11, 31] {
-            let cfg = Cfg { sym, ..hand_cfg(hand) }
+            let cfg = Cfg { sym, ..hand_cfg(hand, false) }
             let d = build_with(cfg, Wish { hand: copy_hand(hand) }, [], [])
             for p in d.work.pts { assert std.f32.is_finite(p.x) && std.f32.is_finite(p.y) }
             assert fuse(d, cfg.flow, 200.0).parts == 1

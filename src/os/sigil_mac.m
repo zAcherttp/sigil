@@ -206,7 +206,6 @@ int32_t sigil_ask_open(const uint8_t *ends, uint64_t ends_len, uint8_t *out, uin
     @autoreleasepool {
         if (!NSApp) return -1;
         NSOpenPanel *panel = [NSOpenPanel openPanel];
-        panel.prompt = @"Use photo";
         return ask(panel, ends, ends_len, out, cap);
     }
 }

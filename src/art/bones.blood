@@ -1,0 +1,322 @@
+/// Finds the lines inside a shape, so that anything already drawn can be the bones of the next thing.
+/// The shape is worn down evenly from every side until only its middle is left, and that is read as
+/// strokes that run as straight as they can through every crossing.
+namespace sigil
+
+/// Lines to build a sign from. `half` when only the right side of something even is given.
+pub struct Bones { hand: Vec<Vec<P>> = [], half: bool = false }
+
+/// A shape as cells, `h` apart, the first of them at `x`, `y`. Nothing is set along the edges.
+pub struct Mask { nx: u64, ny: u64, x: f32, y: f32, h: f32, on: Vec<bool> }
+
+const NONE: u64 = 18446744073709551615u64
+/// The most line a sign is made from, and the most strokes; past that only the longest are kept.
+pub const MOST_LINE: f32 = 13.0
+pub const MOST_STROKES: u64 = 26
+
+/// The body of `d` as cells.
+pub fn mask_of(d: Design, flow: f32) -> Mask {
+    if d.work.pts.is_empty() { return Mask { nx: 0, ny: 0, x: 0.0, y: 0.0, h: 0.01, on: [] } }
+    let f = pour_all(d, flow, 300.0)
+    let _ = f.keep_largest(true)
+    let on: Vec<bool> = Vec.with_capacity<bool>(f.d.len())
+    for c in 0..f.d.len() {
+        let i = c % f.nx
+        let j = c / f.nx
+        on.push(f.d[c] < 0.0 && i > 0 && j > 0 && i + 1 < f.nx && j + 1 < f.ny)
+    }
+    Mask { nx: f.nx, ny: f.ny, x: f.x, y: f.y, h: f.h, on: move on }
+}
+
+priv fn Mask.spot(m: Mask, c: u64) -> P { P { x: m.x + (c % m.nx).to_f32() * m.h, y: m.y + (c / m.nx).to_f32() * m.h } }
+
+/// The eight cells round `c`, from the one above, clockwise.
+priv fn Mask.round(m: Mask, c: u64) -> [u64; 8] { [c - m.nx, c - m.nx + 1, c + 1, c + m.nx + 1, c + m.nx, c + m.nx - 1, c - 1, c - m.nx - 1] }
+
+/// How many cells deep in the shape each cell is.
+pub fn Mask.depth(m: Mask) -> Vec<f32> {
+    let d = Vec.filled<f32>(m.on.len(), 0.0)
+    for c in 0..m.on.len() { if m.on[c] {
+        d[c] = std.f32.min(std.f32.min(d[c - 1], d[c - m.nx]) + 1.0, std.f32.min(d[c - m.nx - 1], d[c - m.nx + 1]) + 1.414)
+    } }
+    for q in 0..m.on.len() {
+        let c = m.on.len() - 1 - q
+        if m.on[c] { d[c] = std.f32.min(d[c], std.f32.min(std.f32.min(d[c + 1], d[c + m.nx]) + 1.0, std.f32.min(d[c + m.nx + 1], d[c + m.nx - 1]) + 1.414)) }
+    }
+    d
+}
+
+/// Wears the shape down to lines one cell wide (Zhang and Suen's thinning).
+pub fn Mask.wear(mut m: Mask) {
+    let left: Vec<u64> = []
+    for c in 0..m.on.len() { if m.on[c] { left.push(c) } }
+    let busy = true
+    while busy {
+        busy = false
+        for half in 0..2u64 {
+            let gone: Vec<u64> = []
+            for c in left {
+                let o = m.round(c)
+                let count: u64 = 0
+                let turns: u64 = 0
+                for i in 0..8u64 { if m.on[o[i]] { count += 1 } else if m.on[o[(i + 1) % 8]] { turns += 1 } }
+                if count < 2 || count > 6 || turns != 1 { continue }
+                let (n, e, s, w) = (m.on[o[0]], m.on[o[2]], m.on[o[4]], m.on[o[6]])
+                if half == 0 { if (n && e && s) || (e && s && w) { continue } } else if (n && e && w) || (n && s && w) { continue }
+                gone.push(c)
+            }
+            if gone.is_empty() { continue }
+            busy = true
+            for c in gone { m.on[c] = false }
+            let still: Vec<u64> = []
+            for c in left { if m.on[c] { still.push(c) } }
+            left = move still
+        }
+    }
+}
+
+/// The cells `c` runs on to. A diagonal step does not count where the corner is filled in.
+priv fn Mask.next(m: Mask, c: u64) -> Vec<u64> {
+    let o = m.round(c)
+    let out: Vec<u64> = []
+    for i in 0..8u64 {
+        if !m.on[o[i]] { continue }
+        if i % 2 == 1 && (m.on[o[i - 1]] || m.on[o[(i + 1) % 8]]) { continue }
+        out.push(o[i])
+    }
+    out
+}
+
+/// A piece of line between two crossings or ends, as cells. `ends` are its crossings, NONE for a loose end.
+struct Rib { cells: Vec<u64>, ends: [u64; 2] }
+
+priv fn top_of(mut up: Vec<u64>, i: u64) -> u64 {
+    let r = i
+    while up[r] != r { up[r] = up[up[r]]; r = up[r] }
+    r
+}
+
+/// The worn-down lines of `m` as strokes, in its own space.
+pub fn Mask.strokes(m: Mask, depth: Vec<f32>) -> Vec<Vec<P>> {
+    let ribs: Vec<Rib> = []
+    let seen = Vec.filled<bool>(m.on.len(), false)
+    // Which crossing a cell is.
+    let knot = Vec.filled<u64>(m.on.len(), NONE)
+    let knots: Vec<u64> = []
+    let up: Vec<u64> = []
+    let starts: Vec<u64> = []
+    for c in 0..m.on.len() { if m.on[c] {
+        let n = m.next(c).len()
+        if n != 2 { starts.push(c) }
+        if n > 2 { knot[c] = knots.len(); up.push(knots.len()); knots.push(c) }
+    } }
+    for s in starts {
+        for first in m.next(s) {
+            if seen[first] { continue }
+            let cells: Vec<u64> = [s, first]
+            let last = s
+            let at = first
+            while m.next(at).len() == 2 {
+                seen[at] = true
+                let on = m.next(at)
+                let to = if on[0] == last { on[1] } else { on[0] }
+                last = at
+                at = to
+                cells.push(at)
+                if at == s { break }
+            }
+            // Two crossings side by side are met from both.
+            if cells.len() == 2 && s > first && m.next(first).len() != 2 { continue }
+            ribs.push(Rib { ends: [knot[s], knot[at]], cells: move cells })
+        }
+    }
+    // Rings that cross nothing.
+    for s in 0..m.on.len() {
+        if !m.on[s] || seen[s] || m.next(s).len() != 2 { continue }
+        let cells: Vec<u64> = [s]
+        let at = s
+        let more = true
+        while more {
+            seen[at] = true
+            more = false
+            for q in m.next(at) { if !seen[q] { at = q; cells.push(q); more = true; break } }
+        }
+        cells.push(s)
+        if cells.len() > 12 { ribs.push(Rib { cells: move cells, ends: [NONE, NONE] }) }
+    }
+
+    // Crossings no further apart than the shape is thick there are one crossing. Whiskers no longer than the shape is thick were
+    // never drawn.
+    let live: Vec<Rib> = []
+    for r in ribs {
+        let (a, b) = (r.ends[0], r.ends[1])
+        if a != NONE && b != NONE && a != b && r.cells.len().to_f32() <= std.f32.max(6.0, 1.15 * std.f32.max(depth[knots[a]], depth[knots[b]])) {
+            let i = top_of(mut up, a)
+            let j = top_of(mut up, b)
+            up[i] = j
+            continue
+        }
+        let k = if a != NONE { a } else { b }
+        if (a == NONE) != (b == NONE) && r.cells.len().to_f32() < 2.0 + 1.35 * depth[knots[k]] { continue }
+        if a == NONE && b == NONE && r.cells.len() < 5 { continue }
+        live.push(Rib { cells: r.cells.clone(), ends: r.ends })
+    }
+    let sum: Vec<P> = []
+    let many: Vec<f32> = []
+    for _ in knots { sum.push(P { x: 0.0, y: 0.0 }); many.push(0.0) }
+    for i in 0..knots.len() {
+        let t = top_of(mut up, i)
+        let p = m.spot(knots[i])
+        sum[t] = P { x: sum[t].x + p.x, y: sum[t].y + p.y }
+        many[t] += 1.0
+    }
+
+    // At each crossing the two ends that run straightest into each other are one stroke, then the next two.
+    let meets: Vec<Vec<u64>> = []
+    for _ in knots { meets.push([]) }
+    let heads: Vec<P> = []
+    for i in 0..live.len() {
+        for e in 0..2u64 {
+            let n = live[i].cells.len()
+            let far = std.num.min<u64>(n - 1, 14)
+            let near = std.num.min<u64>(far / 3, 4)
+            let p = m.spot(live[i].cells[if e == 0 { near } else { n - 1 - near }])
+            let q = m.spot(live[i].cells[if e == 0 { far } else { n - 1 - far }])
+            let d = std.f32.max(P.dist(p, q), 0.000001)
+            heads.push(P { x: (q.x - p.x) / d, y: (q.y - p.y) / d })
+            if live[i].ends[e] != NONE { meets[top_of(mut up, live[i].ends[e])].push(i * 2 + e) }
+        }
+    }
+    let mate = Vec.filled<u64>(live.len() * 2, NONE)
+    for all in meets {
+        let free = all.len()
+        while free > 1 {
+            // Two that are left alone at a crossing belong together whichever way they turn.
+            let best: f32 = if free == 2 && all.len() == 2 { 2.0 } else { -0.55 }
+            let (a, b) = (NONE, NONE)
+            for i in 0..all.len() { for j in i + 1..all.len() {
+                if mate[all[i]] != NONE || mate[all[j]] != NONE || all[i] / 2 == all[j] / 2 { continue }
+                let c = heads[all[i]].x * heads[all[j]].x + heads[all[i]].y * heads[all[j]].y
+                if c < best { best = c; a = all[i]; b = all[j] }
+            } }
+            if a == NONE { break }
+            mate[a] = b
+            mate[b] = a
+            free -= 2
+        }
+    }
+    let out: Vec<Vec<P>> = []
+    let used = Vec.filled<bool>(live.len(), false)
+    // Strokes with an end first, then whatever only goes round.
+    for lap in 0..2u64 { for h in 0..live.len() * 2 {
+        if used[h / 2] || (lap == 0 && mate[h] != NONE) { continue }
+        let line: Vec<P> = []
+        let at = h
+        while at != NONE && !used[at / 2] {
+            let r = at / 2
+            used[r] = true
+            let n = live[r].cells.len()
+            for e in 0..n {
+                let c = live[r].cells[if at % 2 == 0 { e } else { n - 1 - e }]
+                // The ends sit on the crossing itself.
+                let k = if e == 0 { live[r].ends[at % 2] } else if e + 1 == n { live[r].ends[1 - at % 2] } else { NONE }
+                if k == NONE { line.push(m.spot(c)) } else { let t = top_of(mut up, k); line.push(P { x: sum[t].x / many[t], y: sum[t].y / many[t] }) }
+            }
+            at = mate[at / 2 * 2 + (1 - at % 2)]
+        }
+        out.push(smoothed(line))
+    } }
+    out
+}
+
+/// Takes the steps of the cells out of a line.
+priv fn smoothed(line: Vec<P>) -> Vec<P> {
+    let a = line.clone()
+    for _ in 0..6u64 {
+        if a.len() < 3 { break }
+        let last = a[0]
+        for i in 1..a.len() - 1 {
+            let p = a[i]
+            a[i] = P { x: (last.x + p.x * 2.0 + a[i + 1].x) * 0.25, y: (last.y + p.y * 2.0 + a[i + 1].y) * 0.25 }
+            last = p
+        }
+    }
+    let out: Vec<P> = []
+    for i in 0..a.len() { if i % 3 == 0 || i + 1 == a.len() { out.push(a[i]) } }
+    out
+}
+
+/// Whether the shape is the same on both sides of its middle, and where that is.
+priv fn Mask.even(m: Mask) -> Option<f32> {
+    let lo = m.nx
+    let hi: u64 = 0
+    for c in 0..m.on.len() { if m.on[c] { lo = std.num.min<u64>(lo, c % m.nx); hi = std.num.max<u64>(hi, c % m.nx) } }
+    if lo >= hi { return .None }
+    let depth = m.depth()
+    let all: u64 = 0
+    let miss: u64 = 0
+    for c in 0..m.on.len() { if m.on[c] {
+        all += 1
+        // A cell or two either way is only the grid.
+        let o = c - c % m.nx + lo + hi - c % m.nx
+        if !m.on[o] && depth[c] > 2.1 { miss += 1 }
+    } }
+    if miss * 50 > all { return .None }
+    .Some(m.x + (lo + hi).to_f32() * 0.5 * m.h)
+}
+
+/// The lines in the middle of `m`.
+pub fn bones_in(move m: Mask) -> Bones {
+    if m.nx < 3 || m.ny < 3 { return Bones {} }
+    let axis = m.even()
+    let depth = m.depth()
+    m.wear()
+    settle_bones(m.strokes(depth), axis, 0.15)
+}
+
+/// Centres the lines and scales them to fit the page they are signed on. Any shorter than `crumb` go, and
+/// when there are too many, the shortest.
+pub fn settle_bones(lines: Vec<Vec<P>>, axis: Option<f32>, crumb: f32) -> Bones {
+    let lo = P { x: 1000000.0, y: 1000000.0 }
+    let hi = P { x: -1000000.0, y: -1000000.0 }
+    for l in lines { for p in l {
+        lo = P { x: std.f32.min(lo.x, p.x), y: std.f32.min(lo.y, p.y) }
+        hi = P { x: std.f32.max(hi.x, p.x), y: std.f32.max(hi.y, p.y) }
+    } }
+    let wide = std.f32.max(hi.x - lo.x, hi.y - lo.y)
+    if !(wide > 0.0) || !std.f32.is_finite(wide) { return Bones {} }
+    let half = axis is .Some(_)
+    let cx = axis ?? (lo.x + hi.x) * 0.5
+    let cy = (lo.y + hi.y) * 0.5
+    let k = std.f32.min(1.9 / std.f32.max(hi.x - lo.x, wide * 0.01), 1.24 / std.f32.max(hi.y - lo.y, wide * 0.01))
+    let out: Vec<Vec<P>> = []
+    for l in lines {
+        let run: Vec<P> = []
+        for i in 0..l.len() {
+            let p = P { x: (l[i].x - cx) * k, y: (l[i].y - cy) * k }
+            if !half { run.push(p); continue }
+            // Only the right side is kept, up to where it meets the middle.
+            let on = p.x > -0.012
+            if on { run.push(P { x: std.f32.max(p.x, 0.0), y: p.y }) }
+            if !on && !run.is_empty() { out.push(move std.mem.replace(mut run, [])) }
+        }
+        if !run.is_empty() { out.push(move run) }
+    }
+    let sizes: Vec<f32> = []
+    for l in out { sizes.push(path_len(l)) }
+    let order = sizes.clone()
+    order.sort()
+    let most = if half { MOST_LINE * 0.5 } else { MOST_LINE }
+    let sum: f32 = 0.0
+    let least: f32 = 0.0
+    for q in 0..order.len() {
+        let s = order[order.len() - 1 - q]
+        sum += s
+        if q >= MOST_STROKES || sum > most || s < crumb { least = s + 0.00001; break }
+    }
+    let kept: Vec<Vec<P>> = []
+    for i in 0..out.len() { if sizes[i] >= least { kept.push(out[i].clone()) } }
+    // One line longer than all that is allowed is still something.
+    if kept.is_empty() { for i in 0..out.len() { if sizes[i] == order[order.len() - 1] { kept.push(out[i].clone()); break } } }
+    Bones { hand: move kept, half }
+}

@@ -308,7 +308,7 @@ priv fn Tile.fill_field(mut t: Tile, d: Design, v: View, web_pt: f32, live: bool
             fat = std.f32.max(fat, e.w)
             pour_blade(mut t.own, d.nodes.view_of(), e, ox, oy, v.k, web_pt, mut box)
         }
-        melt(mut t.d, mut t.own, box, soften(b.group, std.num.clamp<f32>(fat * v.k * 2.2, 0.001 * v.k, web_pt) / v.k) * v.k)
+        melt(mut t.d, mut t.own, box, soften(b.group, std.num.clamp<f32>(fat * v.k * CLIMB, 0.001 * v.k, web_pt) / v.k) * v.k)
         i = j
     }
     for e in d.cut_bounds {
@@ -341,7 +341,7 @@ const RAMP8: [f32; 8] = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]
 priv fn pour_blade(mut own: Vec<f32>, nodes: [Node], b: Bound, ox: f32, oy: f32, k: f32, web_pt: f32, mut box: Reach) {
     if b.n < 2 { return }
     let top = SIDE.to_f32()
-    let more = std.num.clamp<f32>(b.w * k * 2.2, 0.001 * k, web_pt) + 2.0
+    let more = std.num.clamp<f32>(b.w * k * CLIMB, 0.001 * k, web_pt) + 2.0
     let steps = std.simd.f32x8.from_array(RAMP8)
     let zero = std.simd.f32x8.splat(0.0)
     let one = std.simd.f32x8.splat(1.0)
@@ -413,7 +413,7 @@ priv fn melt(mut d: Vec<f32>, mut own: Vec<f32>, box: Reach, k: f32) {
     if box.i1 <= box.i0 || box.j1 <= box.j0 { return }
     let kk = std.simd.f32x8.splat(k)
     let inv = std.simd.f32x8.splat(1.0 / k)
-    let quarter = std.simd.f32x8.splat(k * 0.25)
+    let deep = std.simd.f32x8.splat(k * DEEP)
     let zero = std.simd.f32x8.splat(0.0)
     let far = std.simd.f32x8.splat(FAR_OFF)
     for j in box.j0..box.j1 {
@@ -424,7 +424,7 @@ priv fn melt(mut d: Vec<f32>, mut own: Vec<f32>, box: Reach, k: f32) {
             let a = std.simd.f32x8.load_slice(to, c)
             let b = std.simd.f32x8.load_slice(from, c)
             let m = std.simd.f32x8.mul(std.simd.f32x8.max(std.simd.f32x8.sub(kk, std.simd.f32x8.abs(std.simd.f32x8.sub(a, b))), zero), inv)
-            let out = std.simd.f32x8.sub(std.simd.f32x8.min(a, b), std.simd.f32x8.mul(std.simd.f32x8.mul(m, m), quarter))
+            let out = std.simd.f32x8.sub(std.simd.f32x8.min(a, b), std.simd.f32x8.mul(std.simd.f32x8.mul(std.simd.f32x8.mul(m, m), m), deep))
             std.simd.f32x8.store_slice(out, mut to, c)
             std.simd.f32x8.store_slice(far, mut from, c)
             c += 8
@@ -515,7 +515,10 @@ priv fn Tile.survey(mut t: Tile) {
 
 /// Every colour a frame needs, worked out once and packed as a pixel. `edge` runs from the ground to
 /// the ink in 256 steps.
-struct Inkwell { gain: f32, bg: u32, ink: u32, hot: u32, rim: u32, char: u32, edge: [u32; 257], metal: [u32; 256], heat: [u32; 256] }
+/// How much further out metal reaches than ink, in points.
+const FULLER: f32 = 0.30
+
+struct Inkwell { gain: f32, bg: u32, ink: u32, hot: u32, rim: u32, lined: f32, char: u32, edge: [u32; 257], metal: [u32; 256], heat: [u32; 256] }
 
 pub fn pack(c: ui.Color) -> u32 {
     let out: u32 = 0u32
@@ -551,7 +554,7 @@ priv fn Inkwell.fill(look: Look) -> Inkwell {
         m[i] = blend(steps[a], steps[a + 1], f - a.to_f32())
         if look.front >= 0.0 { h[i] = pack(glow(i.to_f32() / 255.0)) }
     }
-    Inkwell { gain, bg, ink, hot: pack(pal.hot), rim: if pal.light && pal.sheen < 0.3 { ink } else { steps[13] }, char: 4278650900u32, edge: e, metal: m, heat: h }
+    Inkwell { gain, bg, ink, hot: pack(pal.hot), rim: ink, lined: if metal_line(pal) { 1.0 } else { 0.0 }, char: 4278650900u32, edge: e, metal: m, heat: h }
 }
 
 /// `f` of the way from pixel `a` to pixel `b`, two channels at a time.
@@ -677,7 +680,9 @@ priv fn Tile.shade(mut t: Tile, v: View, look: Look, ink: Inkwell, times: [f32],
                         if liquid {
                             let r = q + s[0] * w0 + s[1] * w1 + s[2] * w2 + s[3] * w3
                             fill = ink.metal[((std.num.clamp<f32>(r, -1.0, 1.0) + 1.0) * 127.5).to_u64()]
-                            let line = ui.clamp01(0.5 + (0.7 - std.f32.abs(d + 0.2)) * zf) * shown
+                            // A hair fuller than the ink, so needles keep their points.
+                            body = ui.clamp01(0.5 - (d - FULLER) * zf) * shown
+                            let line = ui.clamp01(0.5 + (0.7 - std.f32.abs(d + 0.2)) * zf) * shown * ink.lined
                             fill = blend(fill, ink.rim, line)
                             body = std.f32.max(body, line)
                         } else {
@@ -811,8 +816,8 @@ priv fn Tile.gleam(t: Tile, mut out: [u8], at: u64, wide: u64, bi: u64, bj: u64,
             let w = std.simd.f32x4.to_array(db)
             for k in 0..8u64 {
                 let d = if k % 2 == 0 { u[k / 2] } else { w[k / 2] }
-                let line = ui.clamp01(1.9 - 2.0 * std.f32.abs(d + 0.2))
-                let body = ui.clamp01(0.5 - 2.0 * d)
+                let line = ui.clamp01(1.9 - 2.0 * std.f32.abs(d + 0.2)) * ink.lined
+                let body = ui.clamp01(0.5 - 2.0 * (d - FULLER))
                 tone[k] = blend(ink.bg, blend(tone[k], ink.rim, line), if line > body { line } else { body })
             }
         }

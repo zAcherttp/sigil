@@ -65,6 +65,8 @@ pub enum Msg {
     InkDown(P)
     InkMove(P)
     InkUp
+    /// The sign becomes the bones of the next one.
+    Feed
     Word(str)
     Begin
     Keep
@@ -116,7 +118,7 @@ struct Snap { cfg: Cfg, word: Wish, marks: Vec<Mark>, art: Design, own: Vec<Thor
 
 /// What a button asks of the world outside the window.
 @derive(Copy, Eq)
-pub enum Ask { Nothing, Svg, Picture, Stencil, Clip, Photo, Demo, Thorns }
+pub enum Ask { Nothing, Svg, Picture, Stencil, Clip, Photo, Demo, Thorns, Bones }
 
 pub struct State {
     cfg: Cfg
@@ -696,6 +698,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .InkDown(p) => s.rite.ink(p, true)
         .InkMove(p) => s.rite.ink(p, false)
         .InkUp => s.rite.down = false
+        .Feed => s.rite.feed(s.own)
         .Word(w) => s.rite.say(move w)
         .Begin => if s.rite.phase is .Ask { s.rite.begin(s.own) }
         .Keep => if s.rite.phase is .Charged {

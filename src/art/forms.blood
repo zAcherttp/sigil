@@ -174,7 +174,7 @@ priv fn mask(mut g: Gen) {
     let low = P { x: 0.0, y: c.y + ry * 1.55 }
     let _ = g.bow(P { x: -0.02, y: low.y }, P { x: c.x - rx * 0.2, y: c.y + ry * 0.95 }, 0.16, 0.12, 0.040, 0.0, 0.2)
     // Sweeping blades, from the brow round to the cheek.
-    let n = 5 + (g.cfg.growth * 4.0).to_u64()
+    let n = 4 + (g.cfg.growth * 6.0).to_u64()
     for i in 0..n {
         let u = i.to_f32() / (n - 1).to_f32()
         let a = lerp(-1.75, 1.75, u) + g.r.jit(0.08 + 0.2 * g.cfg.chaos)
@@ -187,7 +187,7 @@ priv fn mask(mut g: Gen) {
             from, head: a * 0.55 + g.r.range(0.05, 0.4) * (0.0 - hook) * 0.5, len: long
             k0: 0.0 - hook * g.r.range(0.2, 0.9), k1: hook * g.r.range(2.4, 4.4), w: lerp(0.040, 0.066, peak), t0: 0.25 + 0.2 * u, t1: 0.65 + 0.2 * u
         })
-        g.dress(b, 0.10, 0.68, 1 + (g.cfg.growth * 2.4).to_u64(), if hook < 0.0 { .Right } else { .Left }, 0.32)
+        g.dress(b, 0.10, 0.68, (0.7 + g.cfg.growth * 3.0).to_u64(), if hook < 0.0 { .Right } else { .Left }, 0.32)
         if g.r.chance(0.6) { g.dress(b, 0.25, 0.6, 1, if hook < 0.0 { .Left } else { .Right }, 0.22) }
     }
     // Inner flames under the brow and the drop between the eyes.
@@ -215,7 +215,7 @@ priv fn heart(mut g: Gen) {
         // Two strands that cross at every joint and leave an eye between.
         let o = g.bow(a, b, g.r.range(0.12, 0.24), g.r.range(0.16, 0.42) * (0.5 + g.cfg.thorns), 0.026, t, t + 0.3)
         let q = g.bow(b, a, g.r.range(0.08, 0.20), g.r.range(0.10, 0.34) * (0.5 + g.cfg.thorns), 0.019, t + 0.05, t + 0.35)
-        g.dress(o, 0.25, 0.78, 1 + (g.cfg.growth * 2.6).to_u64(), .Left, 0.23)
+        g.dress(o, 0.25, 0.78, (0.75 + g.cfg.growth * 3.0).to_u64(), .Left, 0.23)
         if g.r.chance(0.3 + 0.6 * g.cfg.growth) { g.dress(q, 0.3, 0.7, 1, .Left, 0.17) }
         if i < 7 {
             let out = std.f32.atan2(b.y + 0.05, b.x)

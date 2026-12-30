@@ -14,12 +14,12 @@ priv fn hurry() needs { Pace, std.tasks.Tasks } {
 }
 
 /// What the command line asked for.
-struct Opts { cfg: Cfg, line: Line = .Liquid, skin: Skin = .Void, word: str = "", at: str = "", draw: u64 = 0, after: f32 = 0.0, trace: bool = false, svg: str = "", tab: Tab = .Design, tall: f32 = 150.0, mend: bool = false, size: f32 = 1.0, photo: str = "", along: bool = false, tone: u64 = 4, toned: bool = false, flip: bool = false, thorns: bool = false, sign: bool = false }
+struct Opts { cfg: Cfg, line: Line = .Liquid, skin: Skin = .Void, word: str = "", at: str = "", draw: u64 = 0, after: f32 = 0.0, trace: bool = false, svg: str = "", tab: Tab = .Design, tall: f32 = 150.0, mend: bool = false, size: f32 = 1.0, photo: str = "", along: bool = false, tone: u64 = 4, toned: bool = false, flip: bool = false, thorns: bool = false, sign: bool = false, bones: str = "", posed: bool = false, dials: Vec<u64> = [], feed: u64 = 0 }
 
 priv fn unit_of(text: str) -> f32 { ui.clamp01((std.num.parse_f64(text) ?? 0.5).to_f32()) }
 
 priv fn read_opts(args: Vec<str>) -> Opts {
-    let o = Opts { cfg: Cfg { seed: 7, detail: 3 } }
+    let o = Opts { cfg: Cfg { form: .Spine, sym: 11, seed: 7, detail: 7 } }
     for i in 1..std.num.max<u64>(args.len(), 1) {
         let x = args[i]
         match args[i - 1] {
@@ -27,16 +27,16 @@ priv fn read_opts(args: Vec<str>) -> Opts {
                 if std.text.eq_ignore_ascii_case(FORM_NAMES[q], x) { o.cfg.form = FORMS[q]; o.cfg.sym = home_sym(FORMS[q]) }
             }
             "--seed" => { o.cfg.seed = (std.num.parse_u64(x) ?? 7); o.cfg.detail = o.cfg.seed }
-            "--mirror" => o.cfg.sym = o.cfg.sym / 10 * 10 + std.num.min<u64>(std.num.parse_u64(x) ?? 0, 2)
+            "--mirror" => { o.posed = true; o.cfg.sym = o.cfg.sym / 10 * 10 + std.num.min<u64>(std.num.parse_u64(x) ?? 0, 2) }
             "--body" => o.cfg.body = match x { "uneven" => .Uneven, "serpent" => .Serpent, "crescent" => .Crescent, "chimera" => .Chimera, _ => .Plain }
-            "--turn" => o.cfg.sym = std.num.clamp<u64>(std.num.parse_u64(x) ?? 1, 1, 12) * 10 + o.cfg.sym % 10
+            "--turn" => { o.posed = true; o.cfg.sym = std.num.clamp<u64>(std.num.parse_u64(x) ?? 1, 1, 12) * 10 + o.cfg.sym % 10 }
             "--draw" => o.draw = (std.num.parse_u64(x) ?? 0) + 1
-            "--growth" => o.cfg.growth = unit_of(x)
-            "--thorns" => o.cfg.thorns = unit_of(x)
-            "--curl" => o.cfg.curl = unit_of(x)
-            "--weight" => o.cfg.weight = unit_of(x)
-            "--flow" => o.cfg.flow = unit_of(x)
-            "--chaos" => o.cfg.chaos = unit_of(x)
+            "--growth" => { o.cfg.growth = unit_of(x); o.dials.push(0) }
+            "--thorns" => { o.cfg.thorns = unit_of(x); o.dials.push(1) }
+            "--curl" => { o.cfg.curl = unit_of(x); o.dials.push(2) }
+            "--weight" => { o.cfg.weight = unit_of(x); o.dials.push(3) }
+            "--flow" => { o.cfg.flow = unit_of(x); o.dials.push(4) }
+            "--chaos" => { o.cfg.chaos = unit_of(x); o.dials.push(5) }
             "--line" => o.line = match x { "outline" => .Outline, "liquid" => .Liquid, _ => .Solid }
             "--skin" => o.skin = match x { "paper" => .Paper, "skin" => .Skin, "stencil" => .Stencil, "blood" => .Blood, _ => .Void }
             "--word" => o.word = x.clone()
@@ -48,6 +48,8 @@ priv fn read_opts(args: Vec<str>) -> Opts {
             "--along" => o.along = x == "on"
             "--tone" => { o.toned = true; o.skin = .Skin; o.tone = std.num.clamp<u64>(std.num.parse_u64(x) ?? 5, 1, TONES) - 1 }
             "--flip" => o.flip = x == "on"
+            "--bones" => { o.bones = x.clone(); o.sign = true }
+            "--feed" => o.feed = std.num.min<u64>(std.num.parse_u64(x) ?? 0, 9)
             "--sign" => o.sign = x == "on"
             "--own" => o.thorns = x == "on"
             "--mend" => o.mend = x == "on"
@@ -77,7 +79,7 @@ priv fn part_of(hand: Vec<Vec<P>>, part: f32) -> Vec<Vec<P>> {
 }
 
 /// The state the window opens on. `--at` starts the ritual partway, for looking at one moment of it.
-priv fn opened(o: Opts) -> State {
+priv fn opened(o: Opts) -> State needs { std.sys.Fs } {
     let s = State.open(o.cfg)
     s.line = o.line
     s.skin = o.skin
@@ -85,11 +87,19 @@ priv fn opened(o: Opts) -> State {
     s.size = o.size
     let glyphs = strike(o.word)
     let word = if o.sign { Wish { hand: demo_hand() } } else { Wish.of(glyphs) }
+    if !o.bones.is_empty() { let b = read_bones(o.bones); word = Wish { hand: copy_hand(b.hand), half: b.half } }
+    // `--feed N` puts the sign back in as its own bones N times.
+    for _ in 0..o.feed {
+        let c = wish_cfg(word)
+        let b = bones_in(mask_of(build_with(c, word, [], []), c.flow))
+        word = Wish { hand: copy_hand(b.hand), half: b.half }
+    }
     if !word.is_empty() && (o.at.is_empty() || o.at == "grown") {
         s.cfg = wish_cfg(word)
-        if o.cfg.sym != 10 || !(o.cfg.body is .Plain) { s.cfg.sym = o.cfg.sym; s.cfg.body = o.cfg.body }
+        if o.posed || !(o.cfg.body is .Plain) { s.cfg.sym = o.cfg.sym; s.cfg.body = o.cfg.body }
+        for i in o.dials { match i { 0 => s.cfg.growth = o.cfg.growth, 1 => s.cfg.thorns = o.cfg.thorns, 2 => s.cfg.curl = o.cfg.curl, 3 => s.cfg.weight = o.cfg.weight, 4 => s.cfg.flow = o.cfg.flow, _ => s.cfg.chaos = o.cfg.chaos } }
         if o.cfg.seed != 7 { s.cfg.seed = o.cfg.seed; s.cfg.detail = o.cfg.seed }
-        s.word = move word
+        s.word = word.twin()
         s.regrow()
     }
     // `--draw N` puts one drawn spine of grower N on a blank stage, to look at it.
@@ -122,7 +132,8 @@ priv fn opened(o: Opts) -> State {
     } else if !o.at.is_empty() {
         s.rite = Ritual { phase: .Ask, signing: o.sign }
         if o.sign {
-            s.rite.hand = demo_hand()
+            s.rite.hand = copy_hand(word.hand)
+            s.rite.half = word.half
             // `--at ask --after 2` is a signature two seconds into being written.
             if o.at == "ask" && o.after > 0.0 { s.rite.hand = part_of(s.rite.hand, o.after / 3.0) }
         } else { s.rite.say(o.word.clone()) }
@@ -198,10 +209,8 @@ pub fn main() -> u8 {
             return 0u8
         }
         if !o.svg.is_empty() && o.at != "clip" {
-            let glyphs = strike(o.word)
-            let cfg = if glyphs.is_empty() { o.cfg } else { word_cfg(glyphs) }
-            let d = build(cfg, glyphs, [])
-            return try { std.sys.write_text(o.svg, to_svg(d, cfg.flow, o.line, if o.skin is .Skin { skin_palette(o.tone) } else { o.skin.palette() }))?; 0u8 } catch {
+            let s = opened(o)
+            return try { std.sys.write_text(o.svg, to_svg(s.art, s.cfg.flow, o.line, if o.skin is .Skin { skin_palette(o.tone) } else { o.skin.palette() }))?; 0u8 } catch {
                 std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Could not write ${o.svg}"); 1u8 }
             }
         }
@@ -253,6 +262,9 @@ priv fn load_thorns(mut s: State) needs { std.sys.Env, std.sys.Fs } {
     }
 }
 
+/// The lines in the SVG at `path`; none when it cannot be read.
+priv fn read_bones(path: str) -> Bones needs { std.sys.Fs } { bones_from_svg(try { std.sys.Fs.read_text(path)? } catch { _ => "" }) }
+
 /// Does what a button asked of the world outside the window.
 priv fn errand(mut s: State, stage: ui.Size) needs { Os, std.sys.Env, std.sys.Fs } {
     let what = s.ask
@@ -272,6 +284,7 @@ priv fn errand(mut s: State, stage: ui.Size) needs { Os, std.sys.Env, std.sys.Fs
                 if (move read_photo(path)) is .Some(p) { s.set_photo(move p, stage) } else { s.say("Could not read that photo") }
             }
         }
+        .Bones => if ask_open("svg") is .Some(path) { s.rite.load(read_bones(path)) }
         .Demo => s.set_photo(demo_photo(s.tone), stage)
         .Thorns => if thorns_path() is .Some(dir) {
             try {

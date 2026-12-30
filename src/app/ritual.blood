@@ -52,7 +52,7 @@ pub fn word_body(seed: u64) -> (Body, u64) {
 pub fn word_cfg(glyphs: Vec<Glyph>) -> Cfg {
     let seed = word_seed(glyphs)
     let (body, sym) = word_body(seed)
-    Cfg { form: .Blank, seed, detail: seed, growth: 0.62, thorns: 0.62, curl: 0.42, weight: 0.5, chaos: 0.4, sym, body }
+    Cfg { form: .Blank, seed, detail: seed, growth: 0.12, thorns: 0.5, curl: 0.25, weight: 0.6, chaos: 0.15, sym, body }
 }
 
 /// One stroke of a hidden letter: which blade it is, and which surviving letter it belongs to. In a
@@ -61,13 +61,13 @@ pub fn word_cfg(glyphs: Vec<Glyph>) -> Cfg {
 pub struct Vein { blade: u64, letter: u64 }
 
 /// Binds `word` whichever way it was given, before symmetry. Returns the strokes that are the word.
-pub fn spell(mut g: Gen, word: Wish) -> Vec<Vein> { if word.hand.is_empty() { bind(mut g, word.glyphs) } else { sign(mut g, word.hand) } }
+pub fn spell(mut g: Gen, word: Wish) -> Vec<Vein> { if word.hand.is_empty() { bind(mut g, word.glyphs) } else { sign(mut g, word.hand, word.half) } }
 
 /// The settings `word` is first bound with.
-pub fn wish_cfg(word: Wish) -> Cfg { if word.hand.is_empty() { word_cfg(word.glyphs) } else { hand_cfg(word.hand) } }
+pub fn wish_cfg(word: Wish) -> Cfg { if word.hand.is_empty() { word_cfg(word.glyphs) } else { hand_cfg(word.hand, word.half) } }
 
 /// The body `word` takes for another seed.
-pub fn wish_body(word: Wish, seed: u64) -> (Body, u64) { if word.hand.is_empty() { word_body(seed) } else { hand_body(seed) } }
+pub fn wish_body(word: Wish, seed: u64) -> (Body, u64) { if word.hand.is_empty() { word_body(seed) } else { hand_body(seed, word.half) } }
 
 /// Where the letters of `word` lie among the blades of the sigil built from it. The first copy a
 /// symmetry makes keeps the order the blades were cut in, so the numbers hold there too.
@@ -154,7 +154,7 @@ pub fn bind(mut g: Gen, glyphs: Vec<Glyph>) -> Vec<Vein> {
                 let turn: f32 = if std.f32.sin(head) < 0.0 { 1.0 } else { -1.0 }
                 let long = (0.24 + 0.36 * figure(kind, u)) * g.r.range(0.8, 1.35)
                 let horn = g.sweep(Sweep { from: p, head, len: long, k0: turn * 0.9, k1: turn * g.r.range(-2.8, 0.6), w: w * 0.80, t0: t + 0.1, t1: t + 0.45 })
-                g.dress(horn, 0.18, 0.70, 1 + (g.cfg.growth * 14.0 / (n + 5).to_f32()).to_u64(), .Both, std.f32.min(0.16, 0.06 + h * 0.45))
+                g.dress(horn, 0.18, 0.70, (g.cfg.growth * 22.0 / (n + 5).to_f32()).to_u64(), .Both, std.f32.min(0.16, 0.06 + h * 0.45))
             }
         }
         if !c.strokes.is_empty() { belly.push(far) }
@@ -169,7 +169,7 @@ pub fn bind(mut g: Gen, glyphs: Vec<Glyph>) -> Vec<Vein> {
     // Long crescents run down the outside from letter to letter and hold the sign together.
     for i in 1..belly.len() {
         let b = g.bow(belly[i - 1], belly[i], g.r.range(-0.30, -0.12), g.r.range(0.25, 0.55), std.num.clamp<f32>(0.026 - 0.0014 * n.to_f32(), 0.013, 0.022), 0.45, 0.8)
-        if n < 6 { g.dress(b, 0.25, 0.80, 1 + (g.cfg.growth * 1.6).to_u64(), .Left, 0.20) }
+        if n < 6 { g.dress(b, 0.25, 0.80, (0.7 + g.cfg.growth * 2.5).to_u64(), .Left, 0.20) }
     }
     // Great horns at the head and at the foot.
     for v in [-1.0f32, 1.0f32] {
@@ -178,7 +178,7 @@ pub fn bind(mut g: Gen, glyphs: Vec<Glyph>) -> Vec<Vein> {
         let near = head + tall * (0.5 + 0.43 * v)
         let size = figure(kind, 0.5 + 0.5 * v)
         let b = g.sweep(Sweep { from: P { x: 0.0, y: near }, head: v * g.r.range(0.35, 0.95), len: 0.52 + 0.34 * size, k0: v * -0.9, k1: v * g.r.range(2.0, 3.6), pow: 1.1, w: 0.032, t0: 0.5, t1: 0.95 })
-        g.dress(b, 0.12, 0.75, 2 + (g.cfg.growth * 2.5).to_u64(), if v > 0.0 { .Left } else { .Right }, 0.24)
+        g.dress(b, 0.12, 0.75, 1 + (g.cfg.growth * 4.0).to_u64(), if v > 0.0 { .Left } else { .Right }, 0.24)
         let _ = g.sweep(Sweep { from: P { x: 0.0, y: at }, head: v * 1.25, len: 0.44, k0: v * 0.4, k1: v * -1.6, w: 0.020, t0: 0.6, t1: 1.0 })
     }
     move veins

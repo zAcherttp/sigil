@@ -327,7 +327,7 @@ static int32_t ask(bool save, const uint8_t *name, uint64_t name_len, const uint
     globs[at] = 0;
     (void)CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     if (!list || FAILED(CoCreateInstance(save ? &CLSID_FileSaveDialog : &CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileDialog, (void **)&d))) goto done;
-    COMDLG_FILTERSPEC kinds = { save ? L"File" : L"Pictures", globs };
+    COMDLG_FILTERSPEC kinds = { save ? L"File" : L"Picture", globs };
     FILEOPENDIALOGOPTIONS how = 0;
     IFileDialog_GetOptions(d, &how);
     IFileDialog_SetOptions(d, how | FOS_FORCEFILESYSTEM);

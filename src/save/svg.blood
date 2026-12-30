@@ -93,6 +93,10 @@ pub fn to_svg(d: Design, flow: f32, line: Line, pal: Palette) -> str {
     out.push("\" fill=\"${hex(pal.bg)}\"/>\n")
     if line is .Liquid {
         let shades = metal(pal)
+        // The body itself lies under the shading, so its edge is clean.
+        out.push("<path id=\"body\" fill=\"${hex(shades[7])}\" fill-rule=\"evenodd\" d=\"")
+        contour(mut out, body)
+        out.push("\"/>\n<clipPath id=\"in\"><use href=\"#body\" clip-rule=\"evenodd\"/></clipPath>\n<g clip-path=\"url(#in)\">\n")
         for i in 0..17u64 {
             out.push("<path fill=\"none\" stroke=\"${hex(shades[i])}\" stroke-width=\"")
             push_num(mut out, body.row * SCALE * 1.25)
@@ -106,7 +110,9 @@ pub fn to_svg(d: Design, flow: f32, line: Line, pal: Palette) -> str {
             }
             out.push("\"/>\n")
         }
+        out.push("</g>\n")
     }
+    if line is .Liquid && !metal_line(pal) { out.push("</svg>\n"); return out }
     out.push("<path fill=\"${if line is .Solid { hex(pal.ink) } else { "none" }}\" fill-rule=\"evenodd\" stroke=\"${hex(pal.ink)}\" stroke-width=\"${if line is .Solid { "0" } else { "2" }}\" stroke-linejoin=\"round\" d=\"")
     contour(mut out, body)
     out.push("\"/>\n</svg>\n")
