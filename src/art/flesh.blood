@@ -27,12 +27,11 @@ pub struct Field { nx: u64, ny: u64, x: f32, y: f32, h: f32, d: Vec<f32>, t: Vec
 
 const FAR: f32 = 9.0
 
-/// How far `flow` webs a joint, in sigil units. The web climbs a long way up both blades and thins out
-/// as it goes, like a drop held between two needles; where it ends it keeps a sharp corner.
-priv fn web(flow: f32) -> f32 { 0.012 + 0.104 * flow * flow + 0.020 * flow }
+/// How strongly `flow` webs a joint, in sigil units.
+priv fn web(flow: f32) -> f32 { 0.006 + 0.052 * flow * flow + 0.010 * flow }
 /// How far a blade's web may reach for its width, and how deep the web is at the joint for its reach.
-pub const CLIMB: f32 = 4.4
-pub const DEEP: f32 = 0.085
+pub const CLIMB: f32 = 2.2
+pub const DEEP: f32 = 0.25
 
 /// Pours the whole design into one field at `res` cells per sigil unit.
 pub fn pour_all(d: Design, flow: f32, res: f32) -> Field {
@@ -56,6 +55,8 @@ pub fn pour_all(d: Design, flow: f32, res: f32) -> Field {
         f.pour(w, q, e, web(flow), mut own, mut when)
         q = e
     }
+    f.tie(mut own, mut when)
+    // Two crumbs too small to tie can run together into one that is not.
     f.tie(mut own, mut when)
     if !d.cuts.blades.is_empty() {
         let gap = Field { nx, ny, x: f.x, y: f.y, h: f.h, d: Vec.filled<f32>(nx * ny, FAR), t: Vec.filled<f32>(nx * ny, 0.0) }
@@ -133,7 +134,7 @@ priv fn Field.pour(mut f: Field, w: Work, from: u64, to: u64, k_max: f32, mut ow
         let gap = std.f32.abs(a - d)
         let m = std.f32.max(k - gap, 0.0) / k
         if d < a { f.t[c] = if a < 0.0 { std.f32.min(f.t[c], when[c]) } else { when[c] } }
-        f.d[c] = std.f32.min(a, d) - m * m * m * k * DEEP
+        f.d[c] = std.f32.min(a, d) - m * m * k * DEEP
         own[c] = FAR
     }
 }

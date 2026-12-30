@@ -424,7 +424,7 @@ priv fn melt(mut d: Vec<f32>, mut own: Vec<f32>, box: Reach, k: f32) {
             let a = std.simd.f32x8.load_slice(to, c)
             let b = std.simd.f32x8.load_slice(from, c)
             let m = std.simd.f32x8.mul(std.simd.f32x8.max(std.simd.f32x8.sub(kk, std.simd.f32x8.abs(std.simd.f32x8.sub(a, b))), zero), inv)
-            let out = std.simd.f32x8.sub(std.simd.f32x8.min(a, b), std.simd.f32x8.mul(std.simd.f32x8.mul(std.simd.f32x8.mul(m, m), m), deep))
+            let out = std.simd.f32x8.sub(std.simd.f32x8.min(a, b), std.simd.f32x8.mul(std.simd.f32x8.mul(m, m), deep))
             std.simd.f32x8.store_slice(out, mut to, c)
             std.simd.f32x8.store_slice(far, mut from, c)
             c += 8
@@ -516,7 +516,7 @@ priv fn Tile.survey(mut t: Tile) {
 /// Every colour a frame needs, worked out once and packed as a pixel. `edge` runs from the ground to
 /// the ink in 256 steps.
 /// How much further out metal reaches than ink, in points.
-const FULLER: f32 = 0.30
+const FULLER: f32 = 0.45
 
 struct Inkwell { gain: f32, bg: u32, ink: u32, hot: u32, rim: u32, lined: f32, char: u32, edge: [u32; 257], metal: [u32; 256], heat: [u32; 256] }
 

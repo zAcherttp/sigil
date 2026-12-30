@@ -281,7 +281,7 @@ pub const MEND: u64 = 900000001
 pub const FILL: u64 = 900000002
 
 /// How widely a group of blades melts into the body: a mend must add its own width and no more.
-pub fn soften(group: u64, k: f32) -> f32 { if group == MEND { std.f32.min(k, 0.0016) } else if group == FILL { std.f32.min(k, 0.012) } else { k } }
+pub fn soften(group: u64, k: f32) -> f32 { if group == MEND { std.f32.min(k, 0.0008) } else if group == FILL { std.f32.min(k, 0.006) } else { k } }
 
 priv fn Work.dot(mut w: Work, p: P, r: f32, t: f32, group: u64) {
     let at = w.pts.len()
