@@ -25,6 +25,7 @@ pub struct View { x: f32, y: f32, k: f32, w: f32, h: f32, z: u64, web: f32 = 1.0
 pub struct Look {
     line: Line
     pal: Palette
+    finish: Finish = .Chrome
     /// The ink runs through the body from 0 to 1.
     grown: f32 = 1.0
     /// How far the fire has climbed; below 0 there is none.
@@ -518,7 +519,7 @@ priv fn Tile.survey(mut t: Tile) {
 /// How much further out metal reaches than ink, in points.
 const FULLER: f32 = 0.45
 
-struct Inkwell { gain: f32, bg: u32, ink: u32, hot: u32, rim: u32, lined: f32, char: u32, edge: [u32; 257], metal: [u32; 256], heat: [u32; 256] }
+struct Inkwell { gain: f32, bg: u32, ink: u32, hot: u32, rim: u32, lined: f32, char: u32, edge: [u32; 257], finish: Finish, table: Vec<u32>, rows: bool, heat: [u32; 256] }
 
 pub fn pack(c: ui.Color) -> u32 {
     let out: u32 = 0u32
@@ -531,12 +532,8 @@ pub fn pack(c: ui.Color) -> u32 {
 
 priv fn Inkwell.fill(look: Look) -> Inkwell {
     let pal = look.pal
-    let shades = metal(pal)
-    let steps: [u32; 17] = [0u32; 17]
-    for i in 0..17u64 { steps[i] = pack(shades[i]) }
     let bg = pack(pal.bg)
     let ink = pack(pal.ink)
-    let m: [u32; 256] = [0u32; 256]
     let h: [u32; 256] = [0u32; 256]
     let e: [u32; 257] = [0u32; 257]
     // Black on deep skin is told apart by a fine sheen along its edge, so there the steps reach
@@ -549,12 +546,9 @@ priv fn Inkwell.fill(look: Look) -> Inkwell {
         e[i] = blend(lit, ink, ui.clamp01(0.5 - 2.0 * d))
     }
     for i in 0..256u64 {
-        let f = ui.clamp01(mirror(i.to_f32() / 127.5 - 1.0)) * 15.999
-        let a = f.to_u64()
-        m[i] = blend(steps[a], steps[a + 1], f - a.to_f32())
         if look.front >= 0.0 { h[i] = pack(glow(i.to_f32() / 255.0)) }
     }
-    Inkwell { gain, bg, ink, hot: pack(pal.hot), rim: ink, lined: if metal_line(pal) { 1.0 } else { 0.0 }, char: 4278650900u32, edge: e, metal: m, heat: h }
+    Inkwell { gain, bg, ink, hot: pack(pal.hot), rim: ink, lined: look.finish.edge(pal), char: 4278650900u32, edge: e, finish: look.finish, table: if look.line is .Liquid { look.finish.table(pal) } else { [] }, rows: !(look.finish.along() is .Lean), heat: h }
 }
 
 /// `f` of the way from pixel `a` to pixel `b`, two channels at a time.
@@ -629,7 +623,7 @@ priv fn Tile.shade(mut t: Tile, v: View, look: Look, ink: Inkwell, times: [f32],
             t.brim(mut out, at, wide, bi, bj, ink, look.line is .Outline)
             continue
         }
-        if quiet && z == 2 {
+        if quiet && z == 2 && !ink.rows {
             t.gleam(mut out, at, wide, bi, bj, ink, wave[bj * 33 + bi], wave[bj * 33 + bi + 1], wave[bj * 33 + 33 + bi], wave[bj * 33 + 34 + bi], t.hi[b] >= -3.6)
             continue
         }
@@ -679,7 +673,9 @@ priv fn Tile.shade(mut t: Tile, v: View, look: Look, ink: Inkwell, times: [f32],
                         let shown = if look.grown < 1.0 { ui.clamp01((look.grown - when) * 60.0 + 1.0) } else { 1.0 }
                         if liquid {
                             let r = q + s[0] * w0 + s[1] * w1 + s[2] * w2 + s[3] * w3
-                            fill = ink.metal[((std.num.clamp<f32>(r, -1.0, 1.0) + 1.0) * 127.5).to_u64()]
+                            let at = ((std.num.clamp<f32>(r, -1.0, 1.0) + 1.0) * 127.5).to_u64()
+                            if ink.rows { at += LEANS * ink.finish.row((left + (bi * 4).to_f32() + fx * 4.0 - v.x) / v.k, (top + (bj * 4).to_f32() + fy * 4.0 - v.y) / v.k, (0.0 - d) / v.k, r - q) }
+                            fill = ink.table[at]
                             // A hair fuller than the ink, so needles keep their points.
                             body = ui.clamp01(0.5 - (d - FULLER) * zf) * shown
                             let line = ui.clamp01(0.5 + (0.7 - std.f32.abs(d + 0.2)) * zf) * shown * ink.lined
@@ -809,7 +805,7 @@ priv fn Tile.gleam(t: Tile, mut out: [u8], at: u64, wide: u64, bi: u64, bj: u64,
         let p = std.simd.u32x4.to_array(std.simd.f32x4.to_u32(std.simd.f32x4.clamp(std.simd.f32x4.mul(std.simd.f32x4.add(a, std.simd.f32x4.fma(even, rise, base)), scale), 0.0, 255.0)))
         let q = std.simd.u32x4.to_array(std.simd.f32x4.to_u32(std.simd.f32x4.clamp(std.simd.f32x4.mul(std.simd.f32x4.add(b, std.simd.f32x4.fma(odd, rise, base)), scale), 0.0, 255.0)))
         let o = at + py * wide * 4
-        let tone: [u32; 8] = [ink.metal[p[0].to_u64()], ink.metal[q[0].to_u64()], ink.metal[p[1].to_u64()], ink.metal[q[1].to_u64()], ink.metal[p[2].to_u64()], ink.metal[q[2].to_u64()], ink.metal[p[3].to_u64()], ink.metal[q[3].to_u64()]]
+        let tone: [u32; 8] = [ink.table[p[0].to_u64()], ink.table[q[0].to_u64()], ink.table[p[1].to_u64()], ink.table[q[1].to_u64()], ink.table[p[2].to_u64()], ink.table[q[2].to_u64()], ink.table[p[3].to_u64()], ink.table[q[3].to_u64()]]
         if rim {
             let (da, db) = comb_read(field, row, y - j.to_f32(), c)
             let u = std.simd.f32x4.to_array(da)

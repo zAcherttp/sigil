@@ -1,8 +1,8 @@
-<h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/wordmark-dark.svg"><img alt="Sigil" src="docs/wordmark-light.svg" width="520"></picture></h1>
+<h1 align="center"><img alt="Sigil" src="docs/wordmark.svg" width="520"></h1>
 
 A cyber-sigilism tattoo generator you can draw with: a native app for Mac and Windows, written in [Blood](https://github.com/anomalyco/blood) with its `ui` library. Whatever you make is fused into one body with one smooth outline.
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/wing-dark.svg"><img alt="An angel wing" src="docs/wing-light.svg" width="680"></picture></p>
+<p align="center"><img alt="A pair of wings in liquid blood" src="docs/wing.svg" width="680"></p>
 
 ## Your shape, not the machine's
 
@@ -13,12 +13,12 @@ There is no image model in it: no training data and no prompts. You draw one sma
 ![A chimera in the app: a tendril with arms](docs/app.png)
 
 <p align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/link-dark.svg"><img alt="Link" src="docs/link-light.svg" width="120"></picture>
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/spine-dark.svg"><img alt="Spine" src="docs/spine-light.svg" width="120"></picture>
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/mask-dark.svg"><img alt="Mask" src="docs/mask-light.svg" width="120"></picture>
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/heart-dark.svg"><img alt="Heart" src="docs/heart-light.svg" width="120"></picture>
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/tendril-dark.svg"><img alt="Tendril" src="docs/tendril-light.svg" width="120"></picture>
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/halo-dark.svg"><img alt="Halo" src="docs/halo-light.svg" width="120"></picture>
+<img alt="Link" src="docs/link.svg" width="120">
+<img alt="Spine" src="docs/spine.svg" width="120">
+<img alt="Mask" src="docs/mask.svg" width="120">
+<img alt="Heart" src="docs/heart.svg" width="120">
+<img alt="Tendril" src="docs/tendril.svg" width="120">
+<img alt="Halo" src="docs/halo.svg" width="120">
 </p>
 
 Every drawing on this page, the title included, was made by the app.
@@ -42,7 +42,7 @@ git clone https://github.com/zAcherttp/sigil && cd sigil
 
 `blood test --release` runs the tests. Building on Windows takes more setup: [the workflow](.github/workflows/windows.yml) that makes `sigil.exe` has every step.
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/divider-dark.svg"><img alt="" src="docs/divider-light.svg" width="760"></picture></p>
+<p align="center"><img alt="" src="docs/divider.svg" width="760"></p>
 
 ## Draw
 
@@ -59,7 +59,11 @@ Every button shows the stroke it makes, and the spines follow the sliders. **Siz
 
 **Mirror** copies every stroke across one axis or two. **Turn** repeats it 3 to 8 times round the centre. They combine.
 
-Start from a form (Link, Spine, Mask, Heart, Tendril, Halo, Wing) and draw over it, or press **Clear** for an empty stage. Forms start out spare, with a few strong lines; **Growth** fills them in. **Flow** sets how far joints web together. **Line** is Liquid (shaded metal, the default), Outline or Solid.
+Start from a form (Link, Spine, Mask, Heart, Tendril, Halo, Wing) and draw over it, or press **Clear** for an empty stage. Forms start out spare, with a few strong lines; **Growth** fills them in. **Flow** sets how far joints web together. **Line** is Liquid (the default), Outline or Solid.
+
+**Finish** (Style tab) is what the liquid is made of. Prism splits white light along every limb, Ember is still hot where the metal is thick, and Etched is drawn in lines. Saved SVGs keep the finish: every red drawing on this page is one, in Blood.
+
+<p align="center"><img src="docs/finishes.png" width="760" alt="One mask in twelve finishes: chrome, steel, mercury, onyx, blade, titanium, blood, prism, glass, ember, bone and etched"></p>
 
 **Bodies.** A form is not always an upright mirror. Its two sides can be grown from different seeds, its spine can bend into a serpent or a crescent, it can be crossed with another form, and any of these can turn about a centre. **Reroll** deals a new body each time until you pick one yourself; **Mutate** keeps the body and changes the ornament.
 
@@ -102,14 +106,14 @@ The limits start at 0.5 mm lines and 1 mm gaps. Those are only starting points: 
 | F | in the ritual: feed the sign back into itself |
 | ⌘Z / ⌘S (Ctrl on Windows) | undo / save an SVG |
 
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/divider-dark.svg"><img alt="" src="docs/divider-light.svg" width="760"></picture></p>
+<p align="center"><img alt="" src="docs/divider.svg" width="760"></p>
 
 ## Code
 
 | Folder | Holds |
 |---|---|
 | `src/art` | the art itself: `geo` blades and symmetry, `forms`, `body` plans, `grow` tools and spines, `flesh` one closed contour, `check` the tattoo check, `lay` placing on a body, `own` drawn thorns, `sign` signatures, `bones` the lines inside a shape, `letters` Roman capitals, `wordmark` |
-| `src/live` | what moves on screen: `board` the tiles, `ink` skins and metal, `crack` how one design breaks into the next, `photo`, `fire` |
+| `src/live` | what moves on screen: `board` the tiles, `ink` skins, `finish` what liquid is made of, `crack` how one design breaks into the next, `photo`, `fire` |
 | `src/save` | files: `svg`, `stencil`, `reel`, and `load` reading SVG, `demo` the film above |
 | `src/app` | state and screens: `app`, `samples` on the buttons, `ritual` and `rite`, `main`, `bench` |
 | `src/os` | what the system does for us, once for macOS and once for Windows: photos, PNG, video and file dialogs |
@@ -125,7 +129,7 @@ The limits start at 0.5 mm lines and 1 mm gaps. Those are only starting points: 
 
 Measure it: `build/sigil --at bench --line liquid` (or `bench-long`), and `--trace on` for frame pacing in a real window.
 
-Without a window: `build/sigil --word "be free" --line liquid --skin void --svg out.svg` (also `--form`, `--seed`, `--mirror`, `--turn`, `--growth`, `--thorns`, `--curl`, `--weight`, `--flow`, `--chaos`). Build it with `blood build -o build/sigil`.
+Without a window: `build/sigil --word "be free" --finish prism --svg out.svg` (also `--form`, `--seed`, `--mirror`, `--turn`, `--growth`, `--thorns`, `--curl`, `--weight`, `--flow`, `--chaos`). Build it with `blood build -o build/sigil`.
 
 ## Licence
 

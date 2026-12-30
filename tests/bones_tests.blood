@@ -39,14 +39,14 @@ test "sigil reads its own files back in every line, and knows an even one" {
     let d = build(cfg, [], [])
     let first: f32 = 0.0
     for line in LINES {
-        let b = bones_from_svg(to_svg(d, cfg.flow, line, Skin.Void.palette()))
+        let b = bones_from_svg(to_svg(d, cfg.flow, line, .Chrome, Skin.Void.palette()))
         assert b.half && signed(b.hand)
         // The same body, however it was painted.
         if first == 0.0 { first = long(b) }
         assert std.f32.abs(long(b) - first) < 0.05 * first
         for l in b.hand { for p in l { assert p.x >= 0.0 } }
     }
-    assert !bones_from_svg(to_svg(build(Cfg { form: .Wing }, [], []), 0.3, .Solid, Skin.Void.palette())).half
+    assert !bones_from_svg(to_svg(build(Cfg { form: .Wing }, [], []), 0.3, .Solid, .Chrome, Skin.Void.palette())).half
 }
 
 test "a sign can be fed back into itself again and again and stays one clear body" {

@@ -53,9 +53,70 @@ priv fn contour(mut out: str, body: Flesh) {
 
 priv fn scaled(p: P) -> P { P { x: p.x * SCALE, y: p.y * SCALE } }
 
-/// Only the body, with no ground, cropped to itself: for logos and ornaments.
-pub fn to_mark_svg(d: Design, flow: f32, ink: str) -> str {
-    let body = fuse(d, flow, 700.0)
+/// The body in finish `f`: its colour underneath, so the edge is clean, and strips of shading over it,
+/// run together by a small blur. An etching keeps its lines.
+priv fn painted(mut out: str, d: Design, flow: f32, body: Flesh, f: Finish, pal: Palette) {
+    let sharp = f is .Etched
+    let fill = fuse(d, flow, if sharp { 620.0 } else { 300.0 })
+    let table = f.table(pal)
+    let under = table[(if f.along() is .Lean { 0 } else { ROWS / 2 * LEANS }) + LEANS / 2]
+    out.push("<path id=\"body\" fill=\"${hex_of(under)}\" fill-rule=\"evenodd\" d=\"")
+    contour(mut out, body)
+    out.push("\"/>\n<clipPath id=\"in\"><use href=\"#body\" clip-rule=\"evenodd\"/></clipPath>\n")
+    if !sharp {
+        out.push("<filter id=\"soft\" x=\"0\" y=\"0\" width=\"1\" height=\"1\"><feGaussianBlur stdDeviation=\"")
+        push_num(mut out, fill.row * SCALE * 0.9)
+        out.push("\"/></filter>\n")
+    }
+    out.push("<g clip-path=\"url(#in)\"><g fill=\"none\"${if sharp { "" } else { " filter=\"url(#soft)\"" }} stroke-width=\"")
+    push_num(mut out, fill.row * SCALE * 1.25)
+    out.push("\">\n")
+    // Colours the eye cannot tell apart share a path, and strips of one colour that touch are one.
+    let paths = Map.new<u32, u64>()
+    let texts: Vec<str> = []
+    let i: u64 = 0
+    while i < fill.spans.len() {
+        let c = span_ink(fill.spans[i], f, table)
+        let j = i + 1
+        while j < fill.spans.len() && fill.spans[j].y == fill.spans[i].y && fill.spans[j].x0 <= fill.spans[j - 1].x1 + 0.0001 && span_ink(fill.spans[j], f, table) == c { j += 1 }
+        let at = if paths.lookup(c) is .Some(k) { k } else { texts.push(""); paths.insert(c, texts.len() - 1); texts.len() - 1 }
+        texts[at].push("M")
+        push_pt(mut texts[at], scaled(P { x: fill.spans[i].x0, y: fill.spans[i].y }))
+        texts[at].push("H")
+        push_num(mut texts[at], fill.spans[j - 1].x1 * SCALE)
+        i = j
+    }
+    for c in paths.keys_view() { if paths.lookup(c) is .Some(k) { out.push("<path stroke=\"${hex_of(c)}\" d=\"${texts[k]}\"/>\n") } }
+    out.push("</g></g>\n")
+    let edge = f.edge(pal)
+    if edge > 0.0 {
+        out.push("<path fill=\"none\" stroke=\"${hex(pal.ink)}\" stroke-width=\"2\" stroke-opacity=\"")
+        push_num(mut out, edge)
+        out.push("\" stroke-linejoin=\"round\" d=\"")
+        contour(mut out, body)
+        out.push("\"/>\n")
+    }
+}
+
+/// The colour strip `s` shows, a little rounded off.
+priv fn span_ink(s: Span, f: Finish, table: Vec<u32>) -> u32 {
+    let wave = swell(s.x0, s.y)
+    let at = ((std.num.clamp<f32>(s.lean + wave, -1.0, 1.0) + 1.0) * 127.5).to_u64() / 8 * 8 + 4
+    table[(if f.along() is .Lean { 0 } else { f.row((s.x0 + s.x1) * 0.5, s.y, s.deep, wave) / 2 * 2 * LEANS }) + std.num.min<u64>(at, LEANS - 1)]
+}
+
+/// A packed colour as SVG writes it.
+priv fn hex_of(c: u32) -> str {
+    let digits = "0123456789abcdef"
+    let out = "#"
+    for q in 0..3u32 { let n = ((c >> (q * 8u32)) & 255u32).to_u64(); out.push(digits[n / 16..n / 16 + 1]); out.push(digits[n % 16..n % 16 + 1]) }
+    out
+}
+
+/// Only the body, with no ground, cropped to itself: for logos and ornaments. Plain in `ink`, or in a
+/// finish.
+pub fn to_mark_svg(d: Design, flow: f32, line: Line, f: Finish, pal: Palette) -> str {
+    let body = fuse(d, flow, 560.0)
     let lo = P { x: 9.0, y: 9.0 }
     let hi = P { x: -9.0, y: -9.0 }
     for e in body.edges {
@@ -66,13 +127,17 @@ pub fn to_mark_svg(d: Design, flow: f32, ink: str) -> str {
     push_pt(mut out, scaled(P { x: lo.x - 0.01, y: lo.y - 0.01 }))
     out.push(" ")
     push_pt(mut out, scaled(P { x: hi.x - lo.x + 0.02, y: hi.y - lo.y + 0.02 }))
-    out.push("\"><path fill=\"$ink\" fill-rule=\"evenodd\" d=\"")
-    contour(mut out, body)
-    out.push("\"/></svg>\n")
+    out.push("\">")
+    if line is .Liquid { painted(mut out, d, flow, body, f, pal) } else {
+        out.push("<path fill=\"${hex(pal.ink)}\" fill-rule=\"evenodd\" d=\"")
+        contour(mut out, body)
+        out.push("\"/>")
+    }
+    out.push("</svg>\n")
     out
 }
 
-pub fn to_svg(d: Design, flow: f32, line: Line, pal: Palette) -> str {
+pub fn to_svg(d: Design, flow: f32, line: Line, f: Finish, pal: Palette) -> str {
     let body = fuse(d, flow, 520.0)
     let half = P { x: 1.0, y: 1.0 }
     for p in d.work.pts { half = P { x: std.f32.max(half.x, std.f32.abs(p.x)), y: std.f32.max(half.y, std.f32.abs(p.y)) } }
@@ -91,28 +156,7 @@ pub fn to_svg(d: Design, flow: f32, line: Line, pal: Palette) -> str {
     out.push("\" height=\"")
     push_num(mut out, hh * 2.0)
     out.push("\" fill=\"${hex(pal.bg)}\"/>\n")
-    if line is .Liquid {
-        let shades = metal(pal)
-        // The body itself lies under the shading, so its edge is clean.
-        out.push("<path id=\"body\" fill=\"${hex(shades[7])}\" fill-rule=\"evenodd\" d=\"")
-        contour(mut out, body)
-        out.push("\"/>\n<clipPath id=\"in\"><use href=\"#body\" clip-rule=\"evenodd\"/></clipPath>\n<g clip-path=\"url(#in)\">\n")
-        for i in 0..17u64 {
-            out.push("<path fill=\"none\" stroke=\"${hex(shades[i])}\" stroke-width=\"")
-            push_num(mut out, body.row * SCALE * 1.25)
-            out.push("\" d=\"")
-            for s in body.spans {
-                if shade_of(s) != i { continue }
-                out.push("M")
-                push_pt(mut out, scaled(P { x: s.x0, y: s.y }))
-                out.push("H")
-                push_num(mut out, s.x1 * SCALE)
-            }
-            out.push("\"/>\n")
-        }
-        out.push("</g>\n")
-    }
-    if line is .Liquid && !metal_line(pal) { out.push("</svg>\n"); return out }
+    if line is .Liquid { painted(mut out, d, flow, body, f, pal); out.push("</svg>\n"); return out }
     out.push("<path fill=\"${if line is .Solid { hex(pal.ink) } else { "none" }}\" fill-rule=\"evenodd\" stroke=\"${hex(pal.ink)}\" stroke-width=\"${if line is .Solid { "0" } else { "2" }}\" stroke-linejoin=\"round\" d=\"")
     contour(mut out, body)
     out.push("\"/>\n</svg>\n")

@@ -8,9 +8,10 @@ namespace sigil
 pub struct Edge { a: P, c: P, b: P, t: f32, down: f32 }
 
 /// A short horizontal piece of the inside. `lean` is how far its
-/// surface tips toward the foot of the page (-1..1): what a reflection depends on.
+/// surface tips toward the foot of the page (-1..1): what a reflection depends on. `deep` is how far
+/// inside the edge it lies.
 @derive(Copy)
-pub struct Span { y: f32, x0: f32, x1: f32, t: f32, lean: f32 }
+pub struct Span { y: f32, x0: f32, x1: f32, t: f32, lean: f32, deep: f32 }
 
 pub struct Flesh {
     /// Height of one fill row, in sigil units.
@@ -394,13 +395,13 @@ priv fn Field.fill(f: Field, mut out: Flesh, mut rows: Vec<Vec<f32>>, high: Vec<
         for q in 0..rows[j].len() / 2 {
             let x = rows[j][q * 2]
             let end = rows[j][q * 2 + 1]
-            let cuts = std.f32.max(std.f32.round((end - x) / (f.h * 4.0)), 1.0)
+            let cuts = std.f32.max(std.f32.round((end - x) / (f.h * 2.0)), 1.0)
             let step = (end - x) / cuts
             for c in 0..cuts.to_u64() {
                 let x0 = x + c.to_f32() * step
                 let mid = f.node(P { x: x0 + step * 0.5, y })
                 let fall = ((high[mid - f.nx] - high[mid + f.nx]) * LIGHT_Y + (high[mid - 1] - high[mid + 1]) * LIGHT_X) / (2.0 * f.h)
-                out.spans.push(Span { y, x0, x1: x0 + step, t: f.time(mid), lean: std.num.clamp<f32>(fall * 0.017, -1.0, 1.0) })
+                out.spans.push(Span { y, x0, x1: x0 + step, t: f.time(mid), lean: std.num.clamp<f32>(fall * 0.017, -1.0, 1.0), deep: 0.0 - f.d[mid] })
             }
         }
     }

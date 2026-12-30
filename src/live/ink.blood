@@ -58,13 +58,10 @@ pub struct Seg { a: P, c: P, b: P, w: f32, ink: ui.Color, flat: bool = false }
 @derive(Copy)
 pub struct Pose { x: f32, y: f32, k: f32 }
 
-/// Whether metal needs a line round it: only on pale grounds, where its highlights would run into them.
-pub fn metal_line(pal: Palette) -> bool { pal.light && pal.sheen < 0.3 }
-
 /// The metal's colours from darkest to brightest, with a cold violet cast in the middle.
 pub fn metal(pal: Palette) -> [ui.Color; 17] {
     let out: [ui.Color; 17] = [pal.ink; 17]
-    let dark = if pal.light { pal.ink } else { ui.Color.mix_srgb(pal.bg, pal.ink, 0.26) }
+    let dark = if pal.light { pal.ink } else { ui.Color.mix_srgb(pal.bg, pal.ink, 0.12) }
     let mid = ui.Color.mix_srgb(ui.Color.mix_srgb(dark, rgb(0xFFFFFF), 0.52), rgb(0x7C78B8), 0.30)
     let high = ui.Color.mix_srgb(pal.ink, rgb(0xFFFFFF), if pal.light { 0.96 } else { 0.80 })
     for i in 0..17u64 {
@@ -84,12 +81,6 @@ pub const LIGHT_Y: f32 = 0.86
 /// The slow swell of the reflection at a point, as if the metal had run there and set.
 pub fn swell(x: f32, y: f32) -> f32 {
     0.17 * std.f32.sin(y * 7.0 - 1.1 + 1.7 * std.f32.sin(x * 4.4 + 0.4)) + 0.10 * std.f32.sin(x * 9.5 + y * 4.0 + 0.8)
-}
-
-/// Which of the 17 metal shades a span shows.
-pub fn shade_of(s: Span) -> u64 {
-    let q = std.num.clamp<f32>(s.lean + swell(s.x0, s.y), -1.0, 1.0)
-    (ui.clamp01(mirror(q)) * 16.0 + 0.5).to_u64()
 }
 
 /// Paints `segs` as a pile of canvases, since one canvas holds 256 strokes.

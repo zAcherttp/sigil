@@ -74,7 +74,7 @@ pub fn bench_drawing(strokes: u64, lines: [Line]) -> str needs { std.tasks.Tasks
 }
 
 /// Times every frame of the change from one sigil to the next.
-pub fn bench_crack() -> str needs { std.tasks.Tasks } {
+pub fn bench_crack(finish: Finish) -> str needs { std.tasks.Tasks } {
     let out = ""
     // The last is the heaviest there is: five bent arms.
     for (form, body, sym) in [(Form.Link, Body.Plain, 10u64), (Form.Spine, Body.Plain, 11u64), (Form.Halo, Body.Plain, 60u64), (Form.Wing, Body.Plain, 10u64), (Form.Tendril, Body.Crescent, 50u64)] {
@@ -82,6 +82,7 @@ pub fn bench_crack() -> str needs { std.tasks.Tasks } {
         s.chosen = true
         s.grown = 1.0
         s.line = .Liquid
+        s.finish = finish
         let vp = ui.Size { w: 1180.0, h: 870.0 }
         s.picture(vp, 2)
         let _ = on(mut s, .Reroll, ui.Cmds.new<Msg>())
@@ -97,6 +98,7 @@ pub fn bench_crack() -> str needs { std.tasks.Tasks } {
     }
     // A signature: writing the last of it, then breaking into five arms.
     let s = State.open(Cfg {})
+    s.finish = finish
     let vp = ui.Size { w: 1180.0, h: 870.0 }
     let _ = on(mut s, .Sign, ui.Cmds.new<Msg>())
     let all = demo_hand()

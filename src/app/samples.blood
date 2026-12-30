@@ -3,7 +3,7 @@
 namespace sigil
 
 /// What one button shows and how: the art, its line, its size, and points per sigil unit.
-pub struct Sample { art: Design, line: Line = .Solid, w: f32, h: f32, k: f32, stale: bool = true }
+pub struct Sample { art: Design, line: Line = .Solid, finish: Finish = .Chrome, w: f32, h: f32, k: f32, stale: bool = true }
 
 /// Where each kind of sample starts in `State.samples`.
 pub const AT_TOOL: u64 = 0
@@ -13,7 +13,9 @@ pub const AT_SKIN: u64 = 15
 pub const AT_MIRROR: u64 = 20
 pub const AT_TURN: u64 = 27
 pub const BODY_W: f32 = 34.0
-pub const SAMPLES: u64 = 33
+/// The twelve finishes, one small claw in each.
+pub const AT_FINISH: u64 = 33
+pub const SAMPLES: u64 = 45
 
 pub const TOOL_W: f32 = 46.0
 pub const PIC_H: f32 = 50.0
@@ -44,6 +46,10 @@ pub fn make_sample(i: u64, cfg: Cfg, grow_w: f32, own: Vec<Thorn>) -> Sample {
         // These follow the sliders, so a button always shows what the next stroke will be.
         let far = grow_w * 0.5 / 38.0 - 0.22
         return Sample { art: build_with(Cfg { form: .Blank, sym: 10, ..cfg }, Wish {}, [one(.Spine, GROWERS[i - AT_GROW], 0.80, wave(0.0 - far, far, 0.08))], own), w: grow_w, h: PIC_H, k: 38.0 }
+    }
+    if i >= AT_FINISH {
+        let art = build(Cfg { growth: 0.0, thorns: 0.7, weight: 1.0, flow: 0.7, ..still }, [], [one(.Eye, .Wire, 3.6, [P { x: -0.16, y: 0.10 }, P { x: 0.06, y: 0.16 }]), one(.Blade, .Wire, 3.6, [P { x: -0.02, y: -0.10 }, P { x: 0.28, y: -0.36 }, P { x: 0.62, y: -0.16 }, P { x: 0.74, y: 0.30 }]), one(.Blade, .Wire, 3.2, [P { x: -0.30, y: 0.22 }, P { x: -0.56, y: 0.12 }, P { x: -0.68, y: -0.22 }, P { x: -0.50, y: -0.62 }])])
+        return Sample { art: move art, line: .Liquid, finish: FINISHES[i - AT_FINISH], w: 58.0, h: 40.0, k: 27.0 }
     }
     if i < AT_MIRROR {
         // One link and one flame: enough body for the metal to run on, and enough edge to see it.

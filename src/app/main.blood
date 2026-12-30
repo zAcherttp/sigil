@@ -14,7 +14,7 @@ priv fn hurry() needs { Pace, std.tasks.Tasks } {
 }
 
 /// What the command line asked for.
-struct Opts { cfg: Cfg, line: Line = .Liquid, skin: Skin = .Void, word: str = "", at: str = "", draw: u64 = 0, after: f32 = 0.0, trace: bool = false, svg: str = "", tab: Tab = .Design, tall: f32 = 150.0, mend: bool = false, size: f32 = 1.0, photo: str = "", along: bool = false, tone: u64 = 4, toned: bool = false, flip: bool = false, thorns: bool = false, sign: bool = false, bones: str = "", posed: bool = false, dials: Vec<u64> = [], feed: u64 = 0 }
+struct Opts { cfg: Cfg, line: Line = .Liquid, finish: Finish = .Chrome, skin: Skin = .Void, word: str = "", at: str = "", draw: u64 = 0, after: f32 = 0.0, trace: bool = false, svg: str = "", tab: Tab = .Design, tall: f32 = 150.0, mend: bool = false, size: f32 = 1.0, photo: str = "", along: bool = false, tone: u64 = 4, toned: bool = false, flip: bool = false, thorns: bool = false, sign: bool = false, bones: str = "", posed: bool = false, dials: Vec<u64> = [], feed: u64 = 0 }
 
 priv fn unit_of(text: str) -> f32 { ui.clamp01((std.num.parse_f64(text) ?? 0.5).to_f32()) }
 
@@ -38,6 +38,7 @@ priv fn read_opts(args: Vec<str>) -> Opts {
             "--flow" => { o.cfg.flow = unit_of(x); o.dials.push(4) }
             "--chaos" => { o.cfg.chaos = unit_of(x); o.dials.push(5) }
             "--line" => o.line = match x { "outline" => .Outline, "liquid" => .Liquid, _ => .Solid }
+            "--finish" => for q in 0..FINISHES.len() { if std.text.eq_ignore_ascii_case(FINISH_NAMES[q], x) { o.finish = FINISHES[q]; o.line = .Liquid } }
             "--skin" => o.skin = match x { "paper" => .Paper, "skin" => .Skin, "stencil" => .Stencil, "blood" => .Blood, _ => .Void }
             "--word" => o.word = x.clone()
             "--trace" => o.trace = x == "on"
@@ -82,6 +83,7 @@ priv fn part_of(hand: Vec<Vec<P>>, part: f32) -> Vec<Vec<P>> {
 priv fn opened(o: Opts) -> State needs { std.sys.Fs } {
     let s = State.open(o.cfg)
     s.line = o.line
+    s.finish = o.finish
     s.skin = o.skin
     s.tone = o.tone
     s.size = o.size
@@ -157,12 +159,12 @@ pub fn main() -> u8 {
         hurry()
         let o = read_opts(std.os.args())
         if o.at == "bench" { std.sys.Stdio.eprintln(bench_drawing(4, [o.line])); return 0u8 }
-        if o.at == "bench-crack" { std.sys.Stdio.eprintln(bench_crack()); return 0u8 }
+        if o.at == "bench-crack" { std.sys.Stdio.eprintln(bench_crack(o.finish)); return 0u8 }
         if o.at == "bench-long" { std.sys.Stdio.eprintln(bench_drawing(24, [o.line])); return 0u8 }
         if o.at == "wordmark" || o.at == "divider" || o.at == "mark" {
             // Ornaments with no ground, for logos and pages.
             let d = if o.at == "wordmark" { wordmark() } else if o.at == "divider" { divider() } else { build(o.cfg, [], []) }
-            return try { std.sys.write_text(o.svg, to_mark_svg(d, 0.35, hex(o.skin.palette().ink)))?; 0u8 } catch {
+            return try { std.sys.write_text(o.svg, to_mark_svg(d, 0.35, o.line, o.finish, o.skin.palette()))?; 0u8 } catch {
                 std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Could not write ${o.svg}"); 1u8 }
             }
         }
@@ -210,7 +212,7 @@ pub fn main() -> u8 {
         }
         if !o.svg.is_empty() && o.at != "clip" {
             let s = opened(o)
-            return try { std.sys.write_text(o.svg, to_svg(s.art, s.cfg.flow, o.line, if o.skin is .Skin { skin_palette(o.tone) } else { o.skin.palette() }))?; 0u8 } catch {
+            return try { std.sys.write_text(o.svg, to_svg(s.art, s.cfg.flow, o.line, o.finish, if o.skin is .Skin { skin_palette(o.tone) } else { o.skin.palette() }))?; 0u8 } catch {
                 std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Could not write ${o.svg}"); 1u8 }
             }
         }

@@ -32,8 +32,8 @@ pub struct Reel {
 }
 
 /// Sets a clip up. `base` is the art without any marks.
-pub fn Reel.new(path: str, cfg: Cfg, move base: Design, marks: Vec<Mark>, last: Design, lay: Lay, line: Line, pal: Palette) -> Reel {
-    let r = Reel { path: path.clone(), cfg, marks: copy_marks(marks), last: last.twin(), lay: lay.twin(), look: Look { line, pal } }
+pub fn Reel.new(path: str, cfg: Cfg, move base: Design, marks: Vec<Mark>, last: Design, lay: Lay, look: Look) -> Reel {
+    let r = Reel { path: path.clone(), cfg, marks: copy_marks(marks), last: last.twin(), lay: lay.twin(), look }
     if !base.work.blades.is_empty() { r.form_time = 3.2 }
     let sum: f32 = 0.0
     for m in marks { let t = std.num.clamp<f32>(path_len(m.pts) * 1.1, 0.35, 2.6); r.times.push(t); sum += t }

@@ -1,0 +1,54 @@
+/// The finishes.
+namespace sigil
+
+test "every finish has a colour for every lean, and none is the same as another" {
+    let seen: Vec<Vec<u32>> = []
+    for f in FINISHES {
+        for skin in [Skin.Void, Skin.Paper, Skin.Skin] {
+            let t = f.table(skin.palette())
+            assert t.len() == LEANS * (if f.along() is .Lean { 1 } else { ROWS })
+            for c in t { assert (c >> 24) == 255u32 }
+        }
+        let t = f.table(Skin.Void.palette())
+        for o in seen { assert o != t }
+        seen.push(move t)
+    }
+}
+
+test "a point is always on a row of the table, however far off or deep it is" {
+    for f in FINISHES {
+        for v in [-900.0f32, -1.0, -0.0001, 0.0, 0.3, 1.0, 900.0] { assert f.row(v, v * 0.7, v, 0.2) < ROWS }
+    }
+}
+
+test "picking a finish turns to liquid and paints it, and it stays through the ritual" {
+    provide { std.tasks.PoolTasks } {
+        let s = State.open(Cfg {})
+        s.line = .Solid
+        s.grown = 1.0
+        let vp = ui.Size { w: 1180.0, h: 850.0 }
+        s.picture(vp, 2)
+        let _ = on(mut s, .PickFinish(7), ui.Cmds.new<Msg>())
+        assert s.line is .Liquid && s.finish is .Prism && s.repaint
+        s.picture(vp, 2)
+        assert s.board.painted > 0
+        s.picture(vp, 2)
+        assert s.board.painted == 0
+        s.rite = Ritual { phase: .Ask }
+        s.rite.say("love")
+        s.rite.begin([])
+        s.rite.go(.Charged)
+        let _ = on(mut s, .Keep, ui.Cmds.new<Msg>())
+        assert s.finish is .Prism && s.line is .Liquid
+    }
+}
+
+test "a finish goes into the svg, is one clean body, and is read back in as one" {
+    let cfg = Cfg { form: .Mask, sym: 11, seed: 3 }
+    let d = build(cfg, [], [])
+    for f in FINISHES {
+        let text = to_mark_svg(d, cfg.flow, .Liquid, f, Skin.Void.palette())
+        assert text.contains("id=\"body\"") && text.contains("clip-path") && text.ends_with("</svg>\n")
+        assert signed(bones_from_svg(text).hand)
+    }
+}

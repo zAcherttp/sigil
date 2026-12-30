@@ -33,7 +33,7 @@ pub fn Demo.new() -> Demo {
     ]
     let base = build_with(cfg, Wish {}, [], own)
     let last = build_with(cfg, Wish {}, marks, own)
-    let r = Reel.new("", cfg, move base, marks, last, Lay {}, .Liquid, Skin.Void.palette())
+    let r = Reel.new("", cfg, move base, marks, last, Lay {}, Look { line: .Liquid, pal: Skin.Void.palette() })
     r.times = [3.2, 2.4, 0.8, 0.7, 0.6]
     let drawn: f32 = 0.0
     for t in r.times { drawn += t }
@@ -131,7 +131,7 @@ pub fn Demo.step(mut d: Demo, fire: Fire) -> Vec<u8> needs { std.tasks.Tasks } {
     }
     let c = claw(d.atom, 1.0, 1.0)
     d.small.aim(View { x: 62.0, y: 66.0, k: 230.0 * 0.24, w: 124.0, h: 128.0, z: 2 })
-    d.small.update(c, 0.3, c.bounds.len(), Look { line: d.reel.look.line, pal: d.reel.look.pal }, false, fire)
+    d.small.update(c, 0.3, c.bounds.len(), Look { line: d.reel.look.line, finish: d.reel.look.finish, pal: d.reel.look.pal }, false, fire)
     let (tag, tw, th) = d.small.page()
     let ground = pack(d.reel.look.pal.bg)
     for y in 0..th { for x in 0..tw {

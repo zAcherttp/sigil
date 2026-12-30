@@ -242,7 +242,7 @@ test "case and spacing do not change an intention" {
 }
 
 test "svg is one closed path in the chosen ink" {
-    let s = to_svg(build(Cfg { form: .Mask, sym: 11 }, [], []), 0.5, .Solid, Skin.Paper.palette())
+    let s = to_svg(build(Cfg { form: .Mask, sym: 11 }, [], []), 0.5, .Solid, .Chrome, Skin.Paper.palette())
     assert s.starts_with("<svg ") && s.ends_with("</svg>\n")
     assert s.split("<path").len() == 2
     assert s.contains("Z\"/>") && s.contains("#0e0e11") && !s.contains("nan")

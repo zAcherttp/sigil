@@ -77,7 +77,7 @@ test "a clip ends on the finished piece" {
         let cfg = Cfg { form: .Link, seed: 7, detail: 7 }
         let mark = Mark { tool: .Spine, grower: .Horns, size: 0.8, pts: [P { x: 0.2, y: -0.6 }, P { x: 0.5, y: 0.0 }, P { x: 0.3, y: 0.6 }] }
         let whole = build(cfg, [], [mark.duplicate()])
-        let r = Reel.new("x.mp4", cfg, build(cfg, [], []), [mark.duplicate()], whole, Lay {}, .Solid, Skin.Paper.palette())
+        let r = Reel.new("x.mp4", cfg, build(cfg, [], []), [mark.duplicate()], whole, Lay {}, Look { line: .Solid, pal: Skin.Paper.palette() })
         let fire = Fire {}
         r.at = 1
         r.step(Photo {}, rgb(0xFFFFFF), fire)

@@ -51,6 +51,7 @@ pub enum Msg {
     Clear
     PickLine(u64)
     PickSkin(u64)
+    PickFinish(u64)
     Reroll
     Mutate
     Replay
@@ -123,6 +124,7 @@ pub enum Ask { Nothing, Svg, Picture, Stencil, Clip, Photo, Demo, Thorns, Bones 
 pub struct State {
     cfg: Cfg
     line: Line = .Liquid
+    finish: Finish = .Chrome
     skin: Skin = .Void
     /// Which of the ten skin tones, and the ones the random button has not dealt yet.
     tone: u64 = 4
@@ -357,12 +359,12 @@ pub fn State.picture(mut s: State, vp: ui.Size, z: u64) needs { std.tasks.Tasks 
             let body = c.pose()
             if s.lay.on() { body = body.laid(s.lay) }
             s.laid_for = 0
-            s.board.update(body, s.cfg.flow * c.melt(), body.bounds.len(), Look { line: s.line, pal: s.inks() }, s.repaint, s.rite.fire)
+            s.board.update(body, s.cfg.flow * c.melt(), body.bounds.len(), Look { line: s.line, finish: s.finish, pal: s.inks() }, s.repaint, s.rite.fire)
             s.repaint = false
             return
         }
         let shown = if s.lay.on() { s.laid } else { s.art }
-        s.board.update(shown, s.cfg.flow, settled, Look { line: s.line, pal: s.inks(), grown: s.grown }, s.repaint, s.rite.fire)
+        s.board.update(shown, s.cfg.flow, settled, Look { line: s.line, finish: s.finish, pal: s.inks(), grown: s.grown }, s.repaint, s.rite.fire)
         s.repaint = false
         return
     }
@@ -371,7 +373,7 @@ pub fn State.picture(mut s: State, vp: ui.Size, z: u64) needs { std.tasks.Tasks 
     let view = View { x: pose.x, y: pose.y, k: pose.k, w: vp.w, h: vp.h, z }
     if s.board.view != view { s.rite.fresh = true }
     s.board.aim(view)
-    let look = Look { line: .Liquid, pal: Skin.Void.palette() }
+    let look = Look { line: .Liquid, finish: s.finish, pal: Skin.Void.palette() }
     match phase {
         .Ask | .Strike => if s.rite.fresh { s.board.update(s.rite.row, 0.25, s.rite.row.bounds.len(), look, !s.rite.signing, s.rite.fire) }
         .Bind => if s.rite.crack is .Some(c) {
@@ -429,11 +431,11 @@ priv fn State.picture_samples(mut s: State, vp: ui.Size, z: u64) needs { std.tas
     for i in 0..SAMPLES {
         if !s.samples[i].stale { continue }
         let line = s.samples[i].line
-        let own = if i > AT_SKIN && i < AT_MIRROR { SKINS[i - AT_SKIN].palette() } else if i == AT_SKIN { skin_palette(s.tone) } else if i >= AT_LINE && i < AT_SKIN { Palette { bg: pal.panel, ..Skin.Void.palette() } } else { Palette { bg: pal.panel, ..pal } }
+        let own = if i > AT_SKIN && i < AT_MIRROR { SKINS[i - AT_SKIN].palette() } else if i == AT_SKIN { skin_palette(s.tone) } else if (i >= AT_LINE && i < AT_SKIN) || i >= AT_FINISH { Palette { bg: pal.panel, ..Skin.Void.palette() } } else { Palette { bg: pal.panel, ..pal } }
         let flow: f32 = if i >= AT_GROW && i < AT_LINE { s.cfg.flow } else { 0.4 }
         let (w, h, k) = (s.samples[i].w, s.samples[i].h, s.samples[i].k)
         s.pics[i].aim(View { x: w * 0.5, y: h * 0.5, k, w, h, z })
-        s.pics[i].update(s.samples[i].art, flow, s.samples[i].art.bounds.len(), Look { line, pal: own }, true, s.rite.fire)
+        s.pics[i].update(s.samples[i].art, flow, s.samples[i].art.bounds.len(), Look { line, finish: s.samples[i].finish, pal: own }, true, s.rite.fire)
         s.samples[i].stale = false
     }
 }
@@ -459,7 +461,7 @@ pub fn form_ix(f: Form) -> u64 {
 
 /// Writes the art to `path` as an SVG and says so.
 pub fn State.save_svg(mut s: State, path: str) needs { std.sys.Fs } {
-    s.write(path, to_svg(s.art, s.cfg.flow, s.line, s.palette()))
+    s.write(path, to_svg(s.art, s.cfg.flow, s.line, s.finish, s.palette()))
 }
 
 /// Writes the stencil to `path` as a PDF at true size.
@@ -488,12 +490,12 @@ pub fn State.set_photo(mut s: State, move p: Photo, stage: ui.Size) {
 
 /// Starts filming the art growing, into `path`.
 pub fn State.film(mut s: State, path: str) {
-    s.reel = .Some(Reel.new(path, s.cfg, build_with(s.cfg, s.word, [], s.own), s.marks, s.art, s.lay, s.line, s.inks()))
+    s.reel = .Some(Reel.new(path, s.cfg, build_with(s.cfg, s.word, [], s.own), s.marks, s.art, s.lay, Look { line: s.line, finish: s.finish, pal: s.inks() }))
 }
 
 pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     if !(msg is .Slide { .. }) && !(msg is .Tick) { s.held = 99 }
-    if !(msg is .Tick || msg is .PickTab(_) || msg is .PickLine(_) || msg is .PickSkin(_) || msg is .PickTool(_) || msg is .PickGrower(_) || msg is .Typed || msg is .Want(_) || msg is .PickHand(_) || msg is .PickTone(_) || msg is .AnyTone || msg is .Flip || msg is .PickPaper(_) || msg is .Filled(_)) {
+    if !(msg is .Tick || msg is .PickTab(_) || msg is .PickLine(_) || msg is .PickSkin(_) || msg is .PickFinish(_) || msg is .PickTool(_) || msg is .PickGrower(_) || msg is .Typed || msg is .Want(_) || msg is .PickHand(_) || msg is .PickTone(_) || msg is .AnyTone || msg is .Flip || msg is .PickPaper(_) || msg is .Filled(_)) {
         s.report = .None
         s.rested = 0.0
     }
@@ -574,6 +576,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.rebuild()
         }
         .PickLine(i) => { s.line = LINES[i]; s.repaint = true }
+        // A finish is for liquid, so picking one turns to it.
+        .PickFinish(i) => { s.finish = FINISHES[i]; s.line = .Liquid; s.repaint = true }
         .PickSkin(i) => { s.skin = SKINS[i]; s.repaint = true }
         .Reroll => {
             s.keep_past()
@@ -951,11 +955,25 @@ priv fn style_tab(s: State, mut v: ui.View<Msg>, pal: Palette, theme: ui.tokens.
         let line_ix: u64 = 0
         for i in 0..3u64 { if LINES[i] == s.line { line_ix = i } }
         choices(s, mut v, pal, "Line", AT_LINE, ["Solid", "Outline", "Liquid"], line_ix) { i => Msg.PickLine(i) }
+        finishes(s, mut v, pal)
         let skin_ix: u64 = 0
         for i in 0..5u64 { if SKINS[i] == s.skin { skin_ix = i } }
         choices(s, mut v, pal, "Ground", AT_SKIN, SKIN_NAMES, skin_ix) { i => Msg.PickSkin(i) }
     tones(s, mut v, pal)
 
+}
+
+/// The finishes, each on the same small claw.
+priv fn finishes(s: State, mut v: ui.View<Msg>, pal: Palette) {
+    let st = v.style(ui.Style { color: .Some(pal.soft), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    v.col("Finish", ui.Box { gap: 6.0 }) { mut v =>
+        v.text("name", "Finish", st)
+        for r in 0..3u64 {
+            v.row_ix(r, ui.Box { gap: (FIELD_W - 232.0) / 3.0 }) { mut v =>
+                for q in 0..4u64 { let i = r * 4 + q; pick(s, mut v, pal, AT_FINISH + i, FINISH_NAMES[i], s.line is .Liquid && FINISHES[i] == s.finish, .PickFinish(i)) }
+            }
+        }
+    }
 }
 
 /// Ten squares of one size, one for each skin tone, and a button that picks for you.

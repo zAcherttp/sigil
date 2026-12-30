@@ -1,0 +1,148 @@
+/// The finishes liquid art can have. Each says what colour the surface shows for how it leans, and for
+/// one thing more: how deep the flesh is there, or where on the page it lies.
+namespace sigil
+
+@derive(Copy, Eq)
+pub enum Finish { Chrome, Steel, Mercury, Onyx, Blade, Titanium, Blood, Prism, Glass, Ember, Bone, Etched }
+
+pub const FINISHES: [Finish; 12] = [.Chrome, .Steel, .Mercury, .Onyx, .Blade, .Titanium, .Blood, .Prism, .Glass, .Ember, .Bone, .Etched]
+pub const FINISH_NAMES: [str; 12] = ["Chrome", "Steel", "Mercury", "Onyx", "Blade", "Titanium", "Blood", "Prism", "Glass", "Ember", "Bone", "Etched"]
+
+/// What a finish follows besides the lean of the surface.
+@derive(Copy, Eq)
+pub enum Along { Lean, Depth, Place }
+
+/// Steps along that second thing, and steps of lean.
+pub const ROWS: u64 = 48
+pub const LEANS: u64 = 256
+/// The depth the last row stands for, in sigil units.
+const DEEPEST: f32 = 0.030
+
+pub fn Finish.along(f: Finish) -> Along {
+    match f { .Ember | .Bone | .Onyx | .Glass => .Depth, .Titanium | .Prism | .Etched => .Place, _ => .Lean }
+}
+
+/// Which row a point belongs to: `deep` inside the edge, at `x`, `y`, where the slow swell is `wave`.
+@inline
+pub fn Finish.row(f: Finish, x: f32, y: f32, deep: f32, wave: f32) -> u64 {
+    let p = match f {
+        .Ember | .Bone | .Onyx | .Glass => return (ui.clamp01(deep / DEEPEST) * (ROWS - 1).to_f32()).to_u64()
+        // Slow bands across the whole piece.
+        .Prism => x * 0.55 + y * 0.42 + wave * 0.9
+        .Titanium => x * 2.2 + y * 7.4
+        .Etched => x * 26.0 + y * 98.0
+        _ => return 0
+    }
+    std.num.min<u64>(((p - std.f32.floor(p)) * ROWS.to_f32()).to_u64(), ROWS - 1)
+}
+
+/// A colour as it is written down, each part 0 to 1.
+@derive(Copy)
+struct Dye { r: f32, g: f32, b: f32 }
+
+priv fn dye(hex: u32) -> Dye { Dye { r: ((hex >> 16) & 255u32).to_f32() / 255.0, g: ((hex >> 8) & 255u32).to_f32() / 255.0, b: (hex & 255u32).to_f32() / 255.0 } }
+priv fn dye_of(c: ui.Color) -> Dye { let p = pack(c); Dye { r: (p & 255u32).to_f32() / 255.0, g: ((p >> 8) & 255u32).to_f32() / 255.0, b: ((p >> 16) & 255u32).to_f32() / 255.0 } }
+priv fn Dye.mix(a: Dye, b: Dye, t: f32) -> Dye { Dye { r: lerp(a.r, b.r, t), g: lerp(a.g, b.g, t), b: lerp(a.b, b.b, t) } }
+/// `a` with `k` of `b`'s light on it.
+priv fn Dye.lit(a: Dye, b: Dye, k: f32) -> Dye { Dye { r: a.r + b.r * k, g: a.g + b.g * k, b: a.b + b.b * k } }
+priv fn Dye.dim(a: Dye, k: f32) -> Dye { Dye { r: a.r * k, g: a.g * k, b: a.b * k } }
+priv fn byte_of(x: f32) -> u32 { (ui.clamp01(x) * 255.0 + 0.5).to_u32() }
+priv fn Dye.pack(a: Dye) -> u32 {
+    byte_of(a.r) | (byte_of(a.g) << 8) | (byte_of(a.b) << 16) | 4278190080u32
+}
+
+/// The colour at `x` along `stops`.
+priv fn stops_at(x: f32, stops: [(f32, u32)]) -> Dye {
+    let (x0, c0) = stops[0]
+    if x <= x0 { return dye(c0) }
+    for i in 1..stops.len() {
+        let (b, cb) = stops[i]
+        if x <= b { let (a, ca) = stops[i - 1]; return dye(ca).mix(dye(cb), (x - a) / (b - a)) }
+    }
+    let (_, c) = stops[stops.len() - 1]
+    dye(c)
+}
+
+priv fn level(x: f32, stops: [(f32, f32)]) -> f32 {
+    for i in 1..stops.len() {
+        let (b, vb) = stops[i]
+        if x <= b { let (a, va) = stops[i - 1]; return lerp(va, vb, ui.clamp01((x - a) / (b - a))) }
+    }
+    let (_, v) = stops[stops.len() - 1]
+    v
+}
+
+/// Light split by a prism, `t` of the way round from red to red.
+priv fn spectrum(t: f32) -> Dye {
+    stops_at(t, [(0.0, 0xFF2E63), (0.13, 0xFF7A2F), (0.26, 0xFFE14A), (0.40, 0x49F08A), (0.54, 0x2FE3F2), (0.68, 0x3C7BFF), (0.82, 0x9A4DFF), (0.92, 0xFF4FD2), (1.0, 0xFF2E63)])
+}
+
+/// `u` of the way along `shades`.
+priv fn between(shades: [Dye], u: f32) -> Dye {
+    let a = ui.clamp01(u) * 15.999
+    let i = a.to_u64()
+    shades[i].mix(shades[i + 1], a - i.to_f32())
+}
+
+/// The colour of finish `f` where the surface leans `q` away from the light (-1 to 1), on row `row`.
+priv fn Finish.tint(f: Finish, q: f32, row: u64, pal: Palette, shades: [Dye]) -> Dye {
+    // How far the surface faces the eye, and how much light falls on it.
+    let nz = std.f32.sqrt(std.f32.max(1.0 - q * q, 0.0))
+    let l = ui.clamp01(nz * 0.42 - q * 0.78)
+    let shine = ui.clamp01(nz * 0.74 - q * 0.67)
+    let edge = 1.0 - nz
+    let p = row.to_f32() / ROWS.to_f32()
+    // Clear and black things show by the light caught along their edge.
+    let rim = std.f32.pow(1.0 - ui.clamp01(p * 5.0), 1.5)
+    match f {
+        .Steel => between(shades, mirror(q))
+        .Chrome => between(shades, level(q * -1.45, [(-1.0, 0.72), (-0.78, 0.36), (-0.46, 0.04), (-0.16, 0.34), (0.08, 0.60), (0.26, 0.24), (0.50, 0.92), (0.80, 1.0), (1.0, 0.94)]))
+        .Mercury => stops_at(2.0 * nz * q, [(-1.0, 0xDDE2EA), (-0.75, 0xFFFFFF), (-0.35, 0xB9C0CC), (-0.06, 0x5E6470), (0.02, 0x060608), (0.22, 0x0C0D11), (0.5, 0x494C58), (0.8, 0xA5A9B8), (1.0, 0xE8EAF0)])
+        .Onyx => stops_at(1.9 * nz * q, [(-1.0, 0x4A4C58), (-0.84, 0xF0F2F8), (-0.70, 0x646675), (-0.38, 0x191920), (0.35, 0x0B0B0F), (0.68, 0x2C2C36), (0.86, 0xA6A8B8), (1.0, 0x34343E)]).lit(dye(0x8E93AE), std.f32.pow(edge, 1.6) * 0.5 + rim * 0.62)
+        // One hard ridge with a flat face either side of it.
+        .Blade => stops_at(0.5 - 0.5 * std.num.clamp<f32>(q * 2.6, -1.0, 1.0), [(0.0, 0x1B1B21), (0.30, 0x40404C), (0.55, 0x8C8DA0), (0.80, 0xDFE0EA), (1.0, 0xFFFFFF)])
+        .Titanium => {
+            // Every row is another scratch of the brush.
+            let scratch = (scramble(row * 7 + 3) % 1000).to_f32() / 1000.0 - 0.5
+            stops_at(l * 0.86 + std.f32.pow(shine, 12.0) * 0.5 + scratch * 0.20, [(0.0, 0x1C1D22), (0.4, 0x5C5F69), (0.75, 0xA4A8B2), (1.0, 0xF2F4F7)])
+        }
+        .Blood => stops_at(l, [(0.0, 0x1A0205), (0.35, 0x5E0610), (0.75, 0xB80D20), (1.0, 0xEE2B3B)]).lit(dye(0xFFE9E6), std.f32.pow(shine, 34.0) * 1.1).lit(dye(0x7A0E1E), edge * edge * 0.5)
+        .Prism => {
+            // White light split by mirror metal: the whole spectrum runs across every limb as it turns
+            // from the light, and drifts along the piece.
+            let t = p + 0.62 * q + 0.10 * nz
+            let hue = spectrum(t - std.f32.floor(t))
+            let base = level(2.0 * nz * q, [(-1.0, 0.86), (-0.62, 1.05), (-0.20, 0.80), (0.08, 0.30), (0.38, 0.42), (0.75, 0.85), (1.0, 0.95)])
+            hue.mix(dye(0xFFFFFF), 0.16).dim(base).lit(dye(0xFFFFFF), std.f32.pow(shine, 22.0) * 0.85)
+        }
+        .Glass => dye(0x15161C).mix(dye_of(pal.bg), 0.35).lit(dye(0xB6C0D4), std.f32.pow(edge, 1.1) * 0.6 + rim * 0.72).lit(dye(0xFFFFFF), std.f32.pow(shine, 40.0) * 1.2).lit(dye(0xE3142D), std.f32.pow(ui.clamp01(q * 0.75 + nz * 0.55), 14.0) * 0.85)
+        .Ember => {
+            // Forged, and still hot in the middle: only thick flesh keeps its heat.
+            let core = std.f32.pow(ui.clamp01(p * 0.92), 2.1)
+            stops_at(l, [(0.0, 0x100E10), (0.5, 0x353236), (1.0, 0x9A97A0)]).dim(1.0 - core * 0.7).lit(stops_at(core, [(0.0, 0x000000), (0.12, 0x2A0304), (0.40, 0x8A0E0C), (0.72, 0xE8391C), (1.0, 0xFFD592)]), 1.0)
+        }
+        .Bone => stops_at(l * 0.86 + 0.12, [(0.0, 0x1E1712), (0.35, 0x6E5B48), (0.7, 0xC9B79B), (1.0, 0xF7EFDD)]).dim(0.62 + 0.38 * ui.clamp01(p * 1.8))
+        .Etched => {
+            let line = 0.5 + 0.5 * std.f32.cos(std.f32.TAU * p)
+            let on = ui.clamp01(((if pal.light { 1.0 - l } else { l }) * 1.7 - 0.22 - line) * 2.4 + 0.5)
+            dye_of(pal.bg).mix(dye_of(pal.ink), on)
+        }
+    }
+}
+
+/// Every colour finish `f` can show on the ground of `pal`: `LEANS` to a row, and only one row when
+/// the lean is all it follows.
+pub fn Finish.table(f: Finish, pal: Palette) -> Vec<u32> {
+    let rows: u64 = if f.along() is .Lean { 1 } else { ROWS }
+    let shades: Vec<Dye> = []
+    for c in metal(pal) { shades.push(dye_of(c)) }
+    let out: Vec<u32> = Vec.with_capacity<u32>(rows * LEANS)
+    for r in 0..rows { for i in 0..LEANS { out.push(f.tint(i.to_f32() / 127.5 - 1.0, r, pal, shades.view_of()).pack()) } }
+    out
+}
+
+/// The line round the edge, and how strong it is. Pale grounds need one, or bright metal runs into
+/// them; an etching is drawn with one.
+pub fn Finish.edge(f: Finish, pal: Palette) -> f32 {
+    match f { .Etched => 0.9, .Blood | .Onyx | .Ember | .Bone => 0.0, _ => if pal.light && pal.sheen < 0.3 { 1.0 } else { 0.0 } }
+}
