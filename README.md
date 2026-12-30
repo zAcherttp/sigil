@@ -10,7 +10,7 @@ A cyber-sigilism tattoo generator you can draw with: a native app for Mac and Wi
 
 There is no image model in it: no training data and no prompts. You draw one small shape, an *atom*, then draw lines, and the **Yours** brush builds the piece from that shape alone. The tool does the repeating, mirroring and joining; the drawing is the artist's.
 
-![A chimera in the app: a tendril with arms](docs/app.png)
+![A spine in the app, in chrome](docs/app.png)
 
 <p align="center">
 <img alt="Link" src="docs/link.svg" width="120">
